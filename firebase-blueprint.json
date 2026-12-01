@@ -412,9 +412,12 @@
         "ownerUid": { "type": "string" },
         "ownerName": { "type": "string" },
         "ownerHandle": { "type": "string" },
+        "showOwnerHandle": { "type": "boolean" },
         "ownerAvatar": { "type": "string" },
         "about": { "type": "string" },
         "contactEmail": { "type": "string" },
+        "showContactEmail": { "type": "boolean" },
+        "showFounderSignature": { "type": "boolean" },
         "contactInfo": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

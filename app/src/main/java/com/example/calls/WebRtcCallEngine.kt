@@ -417,7 +417,7 @@ class WebRtcCallEngine(
             if (sig.candidate.isBlank()) continue
             val ice = IceCandidate(sig.sdpMid, sig.sdpMLineIndex, sig.candidate)
             if (remoteDescriptionSet) {
-              pc.addIceCandidate(ice)
+              runCatching { pc.addIceCandidate(ice) }
             } else {
               pendingRemoteIce += ice
             }
@@ -429,7 +429,9 @@ class WebRtcCallEngine(
 
   private fun flushPendingIceLocked() {
     val pc = peerConnection ?: return
-    pendingRemoteIce.forEach { pc.addIceCandidate(it) }
+    pendingRemoteIce.forEach { candidate ->
+      runCatching { pc.addIceCandidate(candidate) }
+    }
     pendingRemoteIce.clear()
   }
 

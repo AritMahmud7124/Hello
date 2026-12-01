@@ -81,10 +81,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.calls.CallerVoiceAnnouncer
 import com.example.calls.WebRtcCallEngine
 import com.example.data.model.CallSignal
 import com.example.data.model.MessengerCall
 import com.example.data.model.PublicUser
+import com.example.data.preferences.CallerVoiceMode
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
 import org.webrtc.SurfaceViewRenderer
 
@@ -94,6 +97,8 @@ fun MessengerCallOverlay(
   currentUserId: String,
   allUsers: List<PublicUser>,
   signals: List<CallSignal> = emptyList(),
+  callerVoiceAnnouncementEnabled: Boolean = false,
+  callerVoiceMode: CallerVoiceMode = CallerVoiceMode.BOSS,
   onSendSignal: (type: String, sdp: String, sdpMid: String, sdpMLineIndex: Int, candidate: String) -> Unit = { _, _, _, _, _ -> },
   onAccept: () -> Unit,
   onDecline: () -> Unit,
@@ -125,6 +130,20 @@ fun MessengerCallOverlay(
 
   val latestOnSendSignal by rememberUpdatedState(onSendSignal)
   val latestOnTimeoutMissed by rememberUpdatedState(onTimeoutMissed)
+  val activeRingtoneRef = remember(call.id) { AtomicReference<Ringtone?>(null) }
+  val activeAnnouncerRef = remember(call.id) { AtomicReference<CallerVoiceAnnouncer?>(null) }
+
+  fun stopIncomingAlertsNow() {
+    runCatching { activeAnnouncerRef.getAndSet(null)?.stop() }
+    runCatching {
+      activeRingtoneRef.getAndSet(null)?.let { rt ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          runCatching { rt.volume = 1.0f }
+        }
+        rt.stop()
+      }
+    }
+  }
 
   val permLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestMultiplePermissions()
@@ -132,6 +151,7 @@ fun MessengerCallOverlay(
     hasAudioPerm = grants[Manifest.permission.RECORD_AUDIO] ?: hasAudioPerm
     hasCameraPerm = grants[Manifest.permission.CAMERA] ?: hasCameraPerm
     if (isIncomingRinging && hasAudioPerm) {
+      stopIncomingAlertsNow()
       onAccept()
     }
   }
@@ -153,6 +173,7 @@ fun MessengerCallOverlay(
   LaunchedEffect(call.id, call.status) {
     if (call.status == "ringing") {
       delay(45_000L)
+      stopIncomingAlertsNow()
       latestOnTimeoutMissed()
     }
   }
@@ -164,6 +185,11 @@ fun MessengerCallOverlay(
   // Audio focus & call mode lifecycle (kept separate from mute/speaker so toggling never resets MODE_IN_COMMUNICATION)
   DisposableEffect(audioManager, call.id, isIncomingRinging, call.status) {
     var focusRequest: AudioFocusRequest? = null
+    val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+      if (isIncomingRinging && (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) {
+        stopIncomingAlertsNow()
+      }
+    }
     if (audioManager != null) {
       runCatching {
         val usage = if (isIncomingRinging) {
@@ -185,13 +211,14 @@ fun MessengerCallOverlay(
                 .build()
             )
             .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener(focusListener)
             .build()
           focusRequest = req
           audioManager.requestAudioFocus(req)
         } else {
           @Suppress("DEPRECATION")
           audioManager.requestAudioFocus(
-            null,
+            focusListener,
             if (isIncomingRinging) AudioManager.STREAM_RING else AudioManager.STREAM_VOICE_CALL,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
           )
@@ -204,6 +231,7 @@ fun MessengerCallOverlay(
       }
     }
     onDispose {
+      stopIncomingAlertsNow()
       if (audioManager != null) {
         runCatching {
           audioManager.isMicrophoneMute = false
@@ -217,7 +245,7 @@ fun MessengerCallOverlay(
             focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
           } else {
             @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(null)
+            audioManager.abandonAudioFocus(focusListener)
           }
         }
       }
@@ -248,10 +276,13 @@ fun MessengerCallOverlay(
     }
   }
 
-  // Incoming ringtone + vibration + keep-alive while ringing
+  // Incoming ringtone + vibration + optional caller voice announcement while ringing
   @SuppressLint("MissingPermission")
-  LaunchedEffect(call.id, isIncomingRinging) {
-    if (!isIncomingRinging) return@LaunchedEffect
+  LaunchedEffect(call.id, isIncomingRinging, callerVoiceAnnouncementEnabled, callerVoiceMode) {
+    if (!isIncomingRinging) {
+      stopIncomingAlertsNow()
+      return@LaunchedEffect
+    }
     val vibrator: Vibrator? = runCatching {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -271,13 +302,39 @@ fun MessengerCallOverlay(
           .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
           isLooping = true
+          volume = if (callerVoiceAnnouncementEnabled) 0.14f else 1.0f
         }
         play()
       }
     }.getOrNull()
+    activeRingtoneRef.set(ringtone)
 
     val toneFallback: ToneGenerator? = if (ringtone == null) {
       runCatching { ToneGenerator(AudioManager.STREAM_RING, 85) }.getOrNull()
+    } else {
+      null
+    }
+
+    var isVoiceSpeaking = false
+    val announcer: CallerVoiceAnnouncer? = if (callerVoiceAnnouncementEnabled) {
+      CallerVoiceAnnouncer(context.applicationContext).also { voice ->
+        activeAnnouncerRef.set(voice)
+        voice.start(
+          callerName = call.callerName,
+          isVideoCall = isVideoCall,
+          mode = callerVoiceMode
+        ) { speaking ->
+          isVoiceSpeaking = speaking
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { ringtone?.volume = if (speaking) 0.03f else 0.14f }
+          } else {
+            runCatching {
+              if (speaking) ringtone?.stop()
+              else if (ringtone?.isPlaying == false) ringtone.play()
+            }
+          }
+        }
+      }
     } else {
       null
     }
@@ -298,17 +355,26 @@ fun MessengerCallOverlay(
       while (true) {
         if (ringtone != null) {
           runCatching {
-            if (!ringtone.isPlaying) {
+            val mutePreApiPForSpeech = Build.VERSION.SDK_INT < Build.VERSION_CODES.P && callerVoiceAnnouncementEnabled && isVoiceSpeaking
+            if (!mutePreApiPForSpeech && !ringtone.isPlaying) {
               ringtone.play()
             }
           }
-        } else {
+        } else if (!callerVoiceAnnouncementEnabled) {
           runCatching { toneFallback?.startTone(ToneGenerator.TONE_PROP_BEEP2, 850) }
         }
         delay(1400L)
       }
     } finally {
-      runCatching { ringtone?.stop() }
+      activeAnnouncerRef.compareAndSet(announcer, null)
+      activeRingtoneRef.compareAndSet(ringtone, null)
+      runCatching { announcer?.stop() }
+      runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          ringtone?.volume = 1.0f
+        }
+        ringtone?.stop()
+      }
       runCatching { vibrator?.cancel() }
       runCatching {
         toneFallback?.stopTone()
@@ -611,7 +677,10 @@ fun MessengerCallOverlay(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Button(
-            onClick = onDecline,
+            onClick = {
+              stopIncomingAlertsNow()
+              onDecline()
+            },
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
             shape = CircleShape,
             modifier = Modifier.size(72.dp).testTag("decline_call_button")
@@ -620,6 +689,7 @@ fun MessengerCallOverlay(
           }
           Button(
             onClick = {
+              stopIncomingAlertsNow()
               val needed = buildList {
                 if (!hasAudioPerm) add(Manifest.permission.RECORD_AUDIO)
                 if (isVideoCall && !hasCameraPerm) add(Manifest.permission.CAMERA)
@@ -724,7 +794,10 @@ fun MessengerCallOverlay(
             }
 
             IconButton(
-              onClick = onEnd,
+              onClick = {
+                stopIncomingAlertsNow()
+                onEnd()
+              },
               modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)

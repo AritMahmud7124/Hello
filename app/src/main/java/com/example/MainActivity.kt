@@ -10,7 +10,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.res.ResourcesCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -80,6 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,7 +99,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.withResumed
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -106,9 +111,12 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.calls.HelloCallRuntimeState
 import com.example.calls.IncomingCallListenerService
+import com.example.calls.SystemCallHandler
 import com.example.data.model.Story
 import com.example.data.model.UiState
 import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.AppPreferencesSnapshot
+import com.example.data.preferences.CallerVoiceMode
 import com.example.data.preferences.ThemeMode
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.CommunityRepository
@@ -121,6 +129,7 @@ import com.example.security.BiometricAuthHelper
 import com.example.security.DeviceIntegrityChecker
 import com.example.security.DeviceIntegrityReport
 import com.example.security.EncryptedVaultStorage
+import com.example.security.PinnedNetworkClient
 import com.example.security.findFragmentActivity
 import com.example.ui.components.HelloBrandLogo
 import com.example.ui.components.MessengerCallOverlay
@@ -157,14 +166,19 @@ import com.example.ui.theme.HelloTheme
 import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.MainSocialViewModel
 import com.example.ui.viewmodel.SpacesGovernanceViewModel
+import com.example.voicegesture.LocalVoiceGestureEvents
 import com.example.voicegesture.VoiceGestureAction
 import com.example.voicegesture.VoiceGestureEngine
 import com.example.voicegesture.VoiceGestureOverlay
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.storage.FirebaseStorage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
   private var pendingNotificationRoute by mutableStateOf<String?>(null)
@@ -207,6 +221,13 @@ class MainActivity : FragmentActivity() {
   }
 }
 
+private data class StartupBootstrapData(
+  val strict: Boolean,
+  val report: DeviceIntegrityReport,
+  val db: FirebaseFirestore,
+  val prefs: AppPreferencesSnapshot
+)
+
 private data class PrimaryNavItem(
   val route: String,
   val label: String,
@@ -224,57 +245,116 @@ fun HelloRootApp(
   onPendingAnswerCallConsumed: () -> Unit = {}
 ) {
   val context = LocalContext.current
-  val appPrefs = remember(context) { AppPreferences(context.applicationContext) }
-  val themeMode by appPrefs.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
-  val language by appPrefs.language.collectAsStateWithLifecycle(initialValue = com.example.data.preferences.AppLanguage.EN)
+  val appContext = context.applicationContext
+  val appPrefs = remember(appContext) { AppPreferences(appContext) }
+  var initialPrefsSnapshot by remember(appContext) { mutableStateOf<AppPreferencesSnapshot?>(null) }
   val scope = rememberCoroutineScope()
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val authScope = remember(context, lifecycleOwner) {
+    (context.findFragmentActivity() ?: lifecycleOwner).lifecycleScope
+  }
 
+  val vault = remember(appContext) { EncryptedVaultStorage.getInstance(appContext) }
+  val rateLimiter = remember(vault) { AuthRateLimiter(vault) }
+  var vaultReady by remember(vault) { mutableStateOf(vault.isInitialized) }
+  var strictDebugMode by remember(vault, vaultReady) {
+    mutableStateOf(if (vaultReady) vault.isStrictTamperModeEnabled else false)
+  }
+  var integrityScanNonce by remember { mutableIntStateOf(0) }
+  var lastAssessedKey by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
+  var integrityReport by remember { mutableStateOf<DeviceIntegrityReport?>(null) }
+  var firestoreDb by remember(appContext) { mutableStateOf<FirebaseFirestore?>(null) }
+
+  LaunchedEffect(appContext, vault) {
+    val dbId = appContext.getString(R.string.firestore_database_id)
+    val bootstrap = withContext(Dispatchers.IO) {
+      runCatching { ResourcesCompat.getFont(appContext, R.font.plus_jakarta_sans) }
+      runCatching { ResourcesCompat.getFont(appContext, R.font.dm_sans) }
+      val prefsSnap = runCatching { appPrefs.readInitialSnapshot() }.getOrDefault(AppPreferencesSnapshot())
+      vault.warmUp()
+      val strict = vault.isStrictTamperModeEnabled
+      val report = DeviceIntegrityChecker.assess(appContext, strict)
+      runCatching { PinnedNetworkClient.client }
+      runCatching { FirebaseAuth.getInstance() }
+      runCatching { FirebaseStorage.getInstance() }
+      val fs = FirebaseFirestore.getInstance(dbId)
+      StartupBootstrapData(
+        strict = strict,
+        report = report,
+        db = fs,
+        prefs = prefsSnap
+      )
+    }
+    strictDebugMode = bootstrap.strict
+    integrityReport = bootstrap.report
+    lastAssessedKey = bootstrap.strict to integrityScanNonce
+    firestoreDb = bootstrap.db
+    initialPrefsSnapshot = bootstrap.prefs
+    vaultReady = true
+  }
+
+  LaunchedEffect(vaultReady, strictDebugMode, integrityScanNonce) {
+    val targetKey = strictDebugMode to integrityScanNonce
+    if (vaultReady && lastAssessedKey != targetKey) {
+      lastAssessedKey = targetKey
+      integrityReport = DeviceIntegrityChecker.assessAsync(appContext, strictDebugMode)
+    }
+  }
+
+  val currentReport = integrityReport
+  val db = firestoreDb
+  val readySnapshot = initialPrefsSnapshot
+  val prefsSnapshot by appPrefs.settingsSnapshot.collectAsStateWithLifecycle(
+    initialValue = readySnapshot ?: AppPreferencesSnapshot()
+  )
+  val effectiveSnapshot = if (readySnapshot != null) prefsSnapshot else AppPreferencesSnapshot()
+  val themeMode = effectiveSnapshot.themeMode
+  val language = effectiveSnapshot.language
   val isDark = when (themeMode) {
     ThemeMode.SYSTEM -> isSystemInDarkTheme()
     ThemeMode.LIGHT -> false
     ThemeMode.DARK -> true
   }
 
-  val vault = remember(context) { EncryptedVaultStorage(context) }
-  val rateLimiter = remember(vault) { AuthRateLimiter(vault) }
-  var strictDebugMode by remember(vault) { mutableStateOf(vault.isStrictTamperModeEnabled) }
-  var integrityScanNonce by remember { mutableIntStateOf(0) }
-  val integrityReport = remember(strictDebugMode, integrityScanNonce) {
-    DeviceIntegrityChecker.assess(context, strictDebugMode)
-  }
-
-  if (integrityReport.isBlocked) {
-    TamperBlockedScreen(
-      report = integrityReport,
-      onRetryCheck = { integrityScanNonce++ },
-      onExitStrictPreview = if (BuildConfig.DEBUG && strictDebugMode) {
-        {
-          vault.isStrictTamperModeEnabled = false
-          strictDebugMode = false
-        }
-      } else null
-    )
-    return
-  }
-
-  val db = remember(context) {
-    FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id))
-  }
-  val authRepository = remember(db) { AuthRepository(db) }
-  val socialRepository = remember(db) { SocialRepository(db) }
-  val firebaseUser by authRepository.authStateFlow().collectAsStateWithLifecycle(initialValue = authRepository.currentUser())
-
   HelloTheme(darkTheme = isDark) {
+    if (!vaultReady || currentReport == null || db == null || readySnapshot == null) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(MaterialTheme.colorScheme.background)
+      )
+      return@HelloTheme
+    }
+
+    if (currentReport.isBlocked) {
+      TamperBlockedScreen(
+        report = currentReport,
+        onRetryCheck = { integrityScanNonce++ },
+        onExitStrictPreview = if (BuildConfig.DEBUG && strictDebugMode) {
+          {
+            vault.isStrictTamperModeEnabled = false
+            strictDebugMode = false
+          }
+        } else null
+      )
+      return@HelloTheme
+    }
+
+    val authRepository = remember(db) { AuthRepository(db) }
+    val socialRepository = remember(db) { SocialRepository(db) }
+    val firebaseUser by authRepository.authStateFlow().collectAsStateWithLifecycle(initialValue = authRepository.currentUser())
+
     val user = firebaseUser
     if (user == null) {
       LaunchedEffect(Unit) {
-        IncomingCallListenerService.stop(context.applicationContext)
+        IncomingCallListenerService.stop(appContext)
       }
       AuthScreen(
         authRepository = authRepository,
         onAuthenticated = {},
         vaultStorage = vault,
-        signInScope = scope
+        signInScope = authScope,
+        integrityReport = currentReport
       )
     } else {
       var biometricUnlocked by remember(user.uid) { mutableStateOf(!vault.isBiometricLockEnabled) }
@@ -292,7 +372,7 @@ fun HelloRootApp(
       if (vault.isBiometricLockEnabled && !biometricUnlocked) {
         BiometricVaultLockScreen(
           userDisplayLabel = user.email ?: user.displayName ?: "your account",
-          integrityReport = integrityReport,
+          integrityReport = currentReport,
           rateLimitState = biometricRateLimit,
           errorMessage = biometricError,
           onTriggerBiometric = {
@@ -314,19 +394,19 @@ fun HelloRootApp(
                     biometricRateLimit = rateLimiter.getState()
                     biometricError = null
                     biometricUnlocked = true
-                    scope.launch {
+                    authScope.launch {
                       authRepository.refreshAndVerifyIdToken(vault)
                       authRepository.syncSecurityState(
                         failedAttempts = 0,
                         lockoutUntilMs = 0L,
                         lastAttemptMs = System.currentTimeMillis(),
                         biometricEnabled = true,
-                        integrityReport = integrityReport
+                        integrityReport = currentReport
                       )
                       authRepository.logSecurityEvent(
                         eventType = "biometric_unlocked",
                         detail = "Second-factor biometric verification succeeded",
-                        integritySummary = integrityReport.summary
+                        integritySummary = currentReport.summary
                       )
                     }
                   },
@@ -334,18 +414,18 @@ fun HelloRootApp(
                     val nextLimit = rateLimiter.recordFailure()
                     biometricRateLimit = nextLimit
                     biometricError = err
-                    scope.launch {
+                    authScope.launch {
                       authRepository.syncSecurityState(
                         failedAttempts = nextLimit.failedAttempts,
                         lockoutUntilMs = nextLimit.lockoutUntilEpochMs,
                         lastAttemptMs = System.currentTimeMillis(),
                         biometricEnabled = true,
-                        integrityReport = integrityReport
+                        integrityReport = currentReport
                       )
                       authRepository.logSecurityEvent(
                         eventType = "biometric_failed",
                         detail = err,
-                        integritySummary = integrityReport.summary
+                        integritySummary = currentReport.summary
                       )
                     }
                   },
@@ -357,7 +437,7 @@ fun HelloRootApp(
             }
           },
           onSignOut = {
-            scope.launch { authRepository.signOut(context, vault) }
+            authScope.launch { authRepository.signOut(context, vault) }
           }
         )
       } else {
@@ -372,13 +452,14 @@ fun HelloRootApp(
             pendingAnswerCallId = pendingAnswerCallId,
             onPendingAnswerCallConsumed = onPendingAnswerCallConsumed,
             appPrefs = appPrefs,
+            prefsSnapshot = effectiveSnapshot,
             themeMode = themeMode,
             isDark = isDark,
             language = language,
             onThemeChange = { mode -> scope.launch { appPrefs.setThemeMode(mode) } },
             onLanguageChange = { lang -> scope.launch { appPrefs.setLanguage(lang) } },
             vaultStorage = vault,
-            integrityReport = integrityReport,
+            integrityReport = currentReport,
             strictDebugMode = strictDebugMode,
             onStrictDebugModeChange = { enabled ->
               vault.isStrictTamperModeEnabled = enabled
@@ -403,6 +484,7 @@ private fun AuthenticatedHelloShell(
   pendingAnswerCallId: String?,
   onPendingAnswerCallConsumed: () -> Unit,
   appPrefs: AppPreferences,
+  prefsSnapshot: AppPreferencesSnapshot,
   themeMode: ThemeMode,
   isDark: Boolean,
   language: com.example.data.preferences.AppLanguage,
@@ -443,8 +525,14 @@ private fun AuthenticatedHelloShell(
     }
   )
 
+  val lifecycleOwner = LocalLifecycleOwner.current
+
   LaunchedEffect(uid) {
+    withFrameNanos { }
+    delay(250L)
     socialVm.bootstrapProfile()
+    lifecycleOwner.withResumed { }
+    delay(1350L)
     IncomingCallListenerService.start(context.applicationContext, uid)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -467,18 +555,24 @@ private fun AuthenticatedHelloShell(
   val storiesState by socialVm.stories.collectAsStateWithLifecycle()
   val savedHighlightStories by socialVm.savedHighlightStories.collectAsStateWithLifecycle()
 
-  val lifecycleOwner = LocalLifecycleOwner.current
-  var isForegroundStarted by remember { mutableStateOf(true) }
+  var isForegroundStarted by remember { mutableStateOf(false) }
+  var serviceStartedThisForeground by remember(uid) { mutableStateOf(true) }
   DisposableEffect(lifecycleOwner, uid) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-          isForegroundStarted = true
-          socialVm.setAppForegroundOnline(true)
-          IncomingCallListenerService.start(context.applicationContext, uid)
+          if (!isForegroundStarted) {
+            isForegroundStarted = true
+            socialVm.setAppForegroundOnline(true)
+          }
+          if (!serviceStartedThisForeground) {
+            serviceStartedThisForeground = true
+            IncomingCallListenerService.start(context.applicationContext, uid)
+          }
         }
         Lifecycle.Event.ON_STOP -> {
           isForegroundStarted = false
+          serviceStartedThisForeground = false
           socialVm.setAppForegroundOnline(false)
         }
         else -> Unit
@@ -487,22 +581,30 @@ private fun AuthenticatedHelloShell(
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       isForegroundStarted = false
+      serviceStartedThisForeground = false
       lifecycleOwner.lifecycle.removeObserver(observer)
       socialVm.setAppForegroundOnline(false)
     }
   }
 
   LaunchedEffect(mutualMatches) {
-    com.example.notifications.SecretLoveAlarmScheduler.syncAlarms(context, mutualMatches)
+    if (mutualMatches.isNotEmpty()) {
+      withContext(Dispatchers.Default) {
+        com.example.notifications.SecretLoveAlarmScheduler.syncAlarms(context, mutualMatches)
+      }
+    }
   }
-  val searchHistory by appPrefs.searchHistory.collectAsStateWithLifecycle(initialValue = emptyList())
-  val reelsAutoAdvancePref by appPrefs.reelsAutoAdvance.collectAsStateWithLifecycle(initialValue = true)
-  val reelsRegionPref by appPrefs.reelsRegion.collectAsStateWithLifecycle(initialValue = "GLOBAL")
-  val incognitoHideStatus by appPrefs.incognitoHideStatus.collectAsStateWithLifecycle(initialValue = false)
-  val incognitoPrivateViewing by appPrefs.incognitoPrivateViewing.collectAsStateWithLifecycle(initialValue = false)
-  val disappearingChat24h by appPrefs.disappearingChat24h.collectAsStateWithLifecycle(initialValue = false)
-  val incognitoAnyActive by appPrefs.incognitoAnyActive.collectAsStateWithLifecycle(initialValue = false)
-  val voiceGestureEnabled by appPrefs.voiceGestureEnabled.collectAsStateWithLifecycle(initialValue = false)
+  val searchHistory = prefsSnapshot.searchHistory
+  val reelsAutoAdvancePref = prefsSnapshot.reelsAutoAdvance
+  val reelsRegionPref = prefsSnapshot.reelsRegion
+  val incognitoHideStatus = prefsSnapshot.incognitoHideStatus
+  val incognitoPrivateViewing = prefsSnapshot.incognitoPrivateViewing
+  val disappearingChat24h = prefsSnapshot.disappearingChat24h
+  val incognitoAnyActive = prefsSnapshot.incognitoAnyActive
+  val voiceGestureEnabled = prefsSnapshot.voiceGestureEnabled
+  val gestureCameraEnabled = prefsSnapshot.gestureCameraEnabled
+  val callerVoiceAnnouncementEnabled = prefsSnapshot.callerVoiceAnnouncementEnabled
+  val callerVoiceMode = prefsSnapshot.callerVoiceMode
   val prefsScope = rememberCoroutineScope()
 
   LaunchedEffect(reelsAutoAdvancePref, reelsRegionPref) {
@@ -621,7 +723,28 @@ private fun AuthenticatedHelloShell(
 
   val voiceGestureEvents = remember { MutableSharedFlow<VoiceGestureAction>(extraBufferCapacity = 16) }
   val sharedVoiceGestureFlow = remember(voiceGestureEvents) { voiceGestureEvents.asSharedFlow() }
+  val cameraPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    if (granted) {
+      prefsScope.launch { appPrefs.setGestureCameraEnabled(true) }
+    }
+  }
+  val latestIncomingCallIdRef = remember { java.util.concurrent.atomic.AtomicReference<String?>(null) }
+  val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
   val currentVgActionHandler = rememberUpdatedState<(VoiceGestureAction) -> Unit> { action ->
+    if (action == VoiceGestureAction.IgnoreCall) {
+      val incomingId = latestIncomingCallIdRef.get()
+      if (!incomingId.isNullOrBlank()) {
+        IncomingCallListenerService.ignoreCallLocally(context, incomingId)
+      } else {
+        SystemCallHandler.dismissOrSilenceCellularCallSafely(context, allowEndCall = false)
+      }
+      return@rememberUpdatedState
+    }
+    runCatching {
+      haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+    }
     when (action) {
       is VoiceGestureAction.Navigate -> {
         if (action.route in primaryRoutes) {
@@ -640,11 +763,19 @@ private fun AuthenticatedHelloShell(
           navController.popBackStack()
         }
       }
-      VoiceGestureAction.Disable -> {
-        prefsScope.launch {
-          appPrefs.setVoiceGestureEnabled(false)
-          snackbarHostState.showSnackbar("Voice & Gesture Control turned off")
+      VoiceGestureAction.CameraOff -> {
+        prefsScope.launch { appPrefs.setGestureCameraEnabled(false) }
+      }
+      VoiceGestureAction.CameraOn -> {
+        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (camOk) {
+          prefsScope.launch { appPrefs.setGestureCameraEnabled(true) }
+        } else {
+          cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
+      }
+      VoiceGestureAction.Disable -> {
+        prefsScope.launch { appPrefs.setVoiceGestureEnabled(false) }
       }
       else -> {
         voiceGestureEvents.tryEmit(action)
@@ -660,9 +791,16 @@ private fun AuthenticatedHelloShell(
 
   LaunchedEffect(voiceGestureEnabled, isForegroundStarted) {
     if (voiceGestureEnabled && isForegroundStarted) {
-      voiceGestureEngine.start(lifecycleOwner)
+      withFrameNanos { }
+      delay(1300L)
+      voiceGestureEngine.start(lifecycleOwner, enableCameraScan = gestureCameraEnabled)
     } else {
       voiceGestureEngine.stop()
+    }
+  }
+  LaunchedEffect(gestureCameraEnabled) {
+    if (voiceGestureEnabled && isForegroundStarted) {
+      voiceGestureEngine.setCameraScanEnabled(gestureCameraEnabled)
     }
   }
   DisposableEffect(voiceGestureEngine) {
@@ -673,7 +811,10 @@ private fun AuthenticatedHelloShell(
 
   val hideChrome = currentRoute.startsWith("chat_thread")
 
-  CompositionLocalProvider(LocalAppStrings provides strings) {
+  CompositionLocalProvider(
+    LocalAppStrings provides strings,
+    LocalVoiceGestureEvents provides sharedVoiceGestureFlow
+  ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useRail = maxWidth >= 600.dp
 
@@ -1169,6 +1310,7 @@ private fun AuthenticatedHelloShell(
                 me = me,
                 currentUserId = uid,
                 isFeatureEnabled = globalSettings.secretLoveEnabled,
+                secretLoveCoverUrl = ownerConfig?.secretLoveCoverUrl.orEmpty(),
                 vaultStorage = vaultStorage
               )
             }
@@ -1227,7 +1369,20 @@ private fun AuthenticatedHelloShell(
                 voiceGestureEnabled = voiceGestureEnabled,
                 onVoiceGestureChange = { enabled ->
                   prefsScope.launch { appPrefs.setVoiceGestureEnabled(enabled) }
-                }
+                },
+                gestureCameraEnabled = gestureCameraEnabled,
+                onGestureCameraChange = { enabled ->
+                  prefsScope.launch { appPrefs.setGestureCameraEnabled(enabled) }
+                },
+                callerVoiceAnnouncementEnabled = callerVoiceAnnouncementEnabled,
+                onCallerVoiceAnnouncementChange = { enabled ->
+                  prefsScope.launch { appPrefs.setCallerVoiceAnnouncementEnabled(enabled) }
+                },
+                callerVoiceMode = callerVoiceMode,
+                onCallerVoiceModeChange = { mode ->
+                  prefsScope.launch { appPrefs.setCallerVoiceMode(mode) }
+                },
+                showFounderSignature = ownerConfig?.showFounderSignature != false
               )
             }
             composable(HelloRoutes.OWNER_PROFILE) {
@@ -1270,24 +1425,16 @@ private fun AuthenticatedHelloShell(
           if (voiceGestureEnabled && isForegroundStarted) {
             VoiceGestureOverlay(
               status = voiceGestureStatus,
-              onAttachPreview = { previewView ->
-                voiceGestureEngine.attachPreview(lifecycleOwner, previewView)
-              },
-              onTogglePause = {
-                voiceGestureEngine.setPaused(!voiceGestureStatus.isPaused)
-              },
-              onTurnOff = {
-                prefsScope.launch { appPrefs.setVoiceGestureEnabled(false) }
-              },
+              onTogglePause = { voiceGestureEngine.togglePaused() },
               modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(
                   top = when {
-                    hideChrome -> 44.dp
-                    currentRoute == HelloRoutes.REELS -> 64.dp
-                    else -> 10.dp
+                    hideChrome -> 40.dp
+                    currentRoute == HelloRoutes.REELS -> 58.dp
+                    else -> 6.dp
                   },
-                  end = 10.dp
+                  end = 6.dp
                 )
             )
           }
@@ -1327,6 +1474,19 @@ private fun AuthenticatedHelloShell(
     }
 
     val activeCalls by communityVm.activeCalls.collectAsStateWithLifecycle()
+    val ignoredCallIds by HelloCallRuntimeState.ignoredCallIdsFlow.collectAsStateWithLifecycle()
+    val visibleCalls = remember(activeCalls, ignoredCallIds, uid) {
+      activeCalls.filterNot { call ->
+        call.status == "ringing" && call.callerId != uid && call.id in ignoredCallIds
+      }
+    }
+    val incomingRingingCall = remember(visibleCalls, uid) {
+      visibleCalls.firstOrNull { call ->
+        call.status == "ringing" && call.callerId != uid && uid !in call.acceptedUids
+      }
+    }
+    latestIncomingCallIdRef.set(incomingRingingCall?.id)
+
     val usersStateForCall by communityVm.discoverableUsers.collectAsStateWithLifecycle()
     val allUsersForCall = (usersStateForCall as? UiState.Success)?.data.orEmpty()
 
@@ -1339,15 +1499,52 @@ private fun AuthenticatedHelloShell(
       }
     }
 
-    LaunchedEffect(activeCalls.isNotEmpty()) {
-      val hostActivity = context.findFragmentActivity()
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && hostActivity != null) {
-        hostActivity.setShowWhenLocked(activeCalls.isNotEmpty())
-        hostActivity.setTurnScreenOn(activeCalls.isNotEmpty())
+    var appliedCallWindowFlags by remember { mutableStateOf(false) }
+    var pausedByCall by remember { mutableStateOf(false) }
+    val hasConnectedOrOutgoing = visibleCalls.any { call ->
+      call.status == "active" || call.callerId == uid || uid in call.acceptedUids
+    }
+    val isIncomingRinging = incomingRingingCall != null
+
+    LaunchedEffect(hasConnectedOrOutgoing, isIncomingRinging, visibleCalls.isNotEmpty(), voiceGestureEnabled, isForegroundStarted) {
+      val hasCall = visibleCalls.isNotEmpty()
+      voiceGestureEngine.setIncomingCallRinging(isIncomingRinging)
+      if (voiceGestureEnabled && isForegroundStarted) {
+        when {
+          hasConnectedOrOutgoing -> {
+            pausedByCall = true
+            voiceGestureEngine.setCallListeningOnly(false)
+            voiceGestureEngine.setPaused(true)
+          }
+          isIncomingRinging -> {
+            pausedByCall = false
+            voiceGestureEngine.setCallListeningOnly(true)
+          }
+          else -> {
+            voiceGestureEngine.setCallListeningOnly(false)
+            if (pausedByCall) {
+              pausedByCall = false
+              voiceGestureEngine.setPaused(false)
+            }
+          }
+        }
+      } else {
+        pausedByCall = false
+        voiceGestureEngine.setCallListeningOnly(false)
+      }
+      if (hasCall || appliedCallWindowFlags) {
+        val hostActivity = context.findFragmentActivity()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && hostActivity != null) {
+          runCatching {
+            hostActivity.setShowWhenLocked(hasCall)
+            hostActivity.setTurnScreenOn(hasCall)
+          }
+          appliedCallWindowFlags = hasCall
+        }
       }
     }
 
-    activeCalls.firstOrNull()?.let { liveCall ->
+    visibleCalls.firstOrNull()?.let { liveCall ->
       val callSignals by remember(liveCall.id) {
         communityVm.observeCallSignals(liveCall.id)
       }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -1356,6 +1553,8 @@ private fun AuthenticatedHelloShell(
         currentUserId = uid,
         allUsers = allUsersForCall,
         signals = callSignals,
+        callerVoiceAnnouncementEnabled = callerVoiceAnnouncementEnabled,
+        callerVoiceMode = callerVoiceMode,
         onSendSignal = { type, sdp, sdpMid, sdpMLineIndex, candidate ->
           communityVm.sendCallSignal(
             callId = liveCall.id,

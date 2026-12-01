@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -231,43 +232,57 @@ fun HomeScreen(
       }
     }
 
-    // Stories strip (circular rings)
+    // Stories strip
     item {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Stories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-          TextButton(onClick = onOpenStories) { Text("See all") }
+          Text(
+            text = "Stories",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+          )
+          TextButton(
+            onClick = onOpenStories,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+          ) {
+            Text(
+              text = "See all",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold
+            )
+          }
         }
         val stories = remember(storiesState, blockedUids) {
           ((storiesState as? UiState.Success)?.data.orEmpty()).filter { it.authorId !in blockedUids }
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           item {
             Surface(
               shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+              color = MaterialTheme.colorScheme.surface,
+              tonalElevation = 1.dp,
               modifier = Modifier
                 .width(104.dp)
-                .height(170.dp)
-                .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                .height(138.dp)
+                .border(
+                  0.8.dp,
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                  RoundedCornerShape(14.dp)
+                )
                 .clip(RoundedCornerShape(14.dp))
                 .clickable(onClick = onOpenStories)
                 .testTag("add_story_chip")
             ) {
               Box(modifier = Modifier.fillMaxSize()) {
-                // Top half user background / avatar
-                Column(
-                  modifier = Modifier.fillMaxSize(),
-                  verticalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                   Box(
                     modifier = Modifier
                       .fillMaxWidth()
-                      .height(110.dp)
+                      .height(88.dp)
                       .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                   ) {
@@ -286,49 +301,45 @@ fun HomeScreen(
                           .background(
                             Brush.linearGradient(
                               listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
-                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.72f)
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.84f),
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.76f)
                               )
                             )
-                          ),
+                          )
+                          .padding(bottom = 10.dp),
                         contentAlignment = Alignment.Center
                       ) {
                         UserAvatar(
                           name = me?.displayName ?: "Me",
                           photoUrl = "",
-                          size = 54.dp
+                          size = 42.dp
                         )
                       }
                     }
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.15f)))
                     Box(
                       modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1877F2))
-                        .border(2.dp, Color.White, CircleShape),
-                      contentAlignment = Alignment.Center
-                    ) {
-                      Icon(
-                        Icons.Rounded.Add,
-                        contentDescription = "Create story",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                      )
-                    }
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                          Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f))
+                          )
+                        )
+                    )
                   }
-                  // Bottom text area
                   Box(
                     modifier = Modifier
                       .fillMaxWidth()
                       .weight(1f)
                       .background(MaterialTheme.colorScheme.surface)
-                      .padding(horizontal = 6.dp, vertical = 8.dp),
+                      .padding(top = 15.dp, bottom = 7.dp, start = 6.dp, end = 6.dp),
                     contentAlignment = Alignment.Center
                   ) {
                     Text(
                       text = "Create story",
-                      style = MaterialTheme.typography.labelMedium,
+                      fontSize = 11.5.sp,
+                      lineHeight = 14.sp,
                       fontWeight = FontWeight.SemiBold,
                       color = MaterialTheme.colorScheme.onSurface,
                       textAlign = TextAlign.Center,
@@ -336,6 +347,30 @@ fun HomeScreen(
                       overflow = TextOverflow.Ellipsis
                     )
                   }
+                }
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 74.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(
+                      Brush.linearGradient(
+                        listOf(
+                          MaterialTheme.colorScheme.primary,
+                          MaterialTheme.colorScheme.tertiary
+                        )
+                      )
+                    )
+                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Icon(
+                    Icons.Rounded.Add,
+                    contentDescription = "Create story",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                  )
                 }
               }
             }
@@ -354,12 +389,16 @@ fun HomeScreen(
               color = MaterialTheme.colorScheme.surfaceVariant,
               modifier = Modifier
                 .width(104.dp)
-                .height(170.dp)
+                .height(138.dp)
+                .border(
+                  0.8.dp,
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                  RoundedCornerShape(14.dp)
+                )
                 .clip(RoundedCornerShape(14.dp))
                 .clickable { onOpenStoryViewer(story) }
             ) {
               Box(modifier = Modifier.fillMaxSize()) {
-                // Background image or gradient
                 if (story.mediaUri.isNotBlank() && story.mediaType == "image") {
                   AsyncImage(
                     model = story.mediaUri,
@@ -377,81 +416,91 @@ fun HomeScreen(
                       Text(
                         text = story.caption,
                         color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 4,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                           .align(Alignment.Center)
-                          .padding(10.dp),
+                          .padding(start = 8.dp, end = 8.dp, top = 36.dp, bottom = 28.dp),
                         textAlign = TextAlign.Center
                       )
                     }
                   }
                 }
 
-                // Dark gradient scrim at bottom for author name legibility
                 Box(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(48.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                       Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
                       )
                     )
                 )
 
-                // Top-left Author Avatar with blue ring
                 Box(
                   modifier = Modifier
-                    .padding(8.dp)
-                    .size(32.dp)
+                    .padding(7.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
-                    .border(2.dp, Color(0xFF1877F2), CircleShape)
-                    .background(Color.White),
+                    .border(
+                      1.8.dp,
+                      Brush.linearGradient(
+                        listOf(
+                          MaterialTheme.colorScheme.primary,
+                          MaterialTheme.colorScheme.tertiary
+                        )
+                      ),
+                      CircleShape
+                    )
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface),
                   contentAlignment = Alignment.Center
                 ) {
                   UserAvatar(
                     name = storyAuthor.displayName,
                     photoUrl = storyAuthor.avatarUrl,
-                    size = 28.dp
+                    size = 24.dp
                   )
                 }
 
-                // Music Badge if attached
                 if (story.musicTitle.isNotBlank()) {
                   Box(
                     modifier = Modifier
                       .align(Alignment.TopEnd)
-                      .padding(8.dp)
-                      .size(22.dp)
+                      .padding(7.dp)
+                      .size(21.dp)
                       .clip(CircleShape)
-                      .background(Color.Black.copy(alpha = 0.6f))
-                      .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                      .background(Color.Black.copy(alpha = 0.58f))
+                      .border(0.8.dp, Color.White.copy(alpha = 0.45f), CircleShape),
                     contentAlignment = Alignment.Center
                   ) {
                     Icon(
                       Icons.Rounded.MusicNote,
                       contentDescription = story.musicTitle,
                       tint = Color.White,
-                      modifier = Modifier.size(12.dp)
+                      modifier = Modifier.size(11.dp)
                     )
                   }
                 }
 
-                // Bottom Author Name
                 Text(
                   text = storyAuthor.displayName.ifBlank { "Story" },
-                  style = MaterialTheme.typography.labelSmall,
+                  fontSize = 11.5.sp,
+                  lineHeight = 14.sp,
                   fontWeight = FontWeight.SemiBold,
                   color = Color.White,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                   modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 7.dp)
                 )
               }
             }
@@ -989,7 +1038,7 @@ fun CreatePostDialog(
           )
           CreatorDockChip(
             icon = Icons.Rounded.MusicNote,
-            label = if (selectedSong == null) dockStrings.song else selectedSong!!.title.take(14),
+            label = selectedSong?.title?.take(14) ?: dockStrings.song,
             iconTint = MaterialTheme.colorScheme.primary,
             onClick = { showSongPicker = true },
             modifier = Modifier.testTag("post_add_song_chip")

@@ -198,15 +198,18 @@ class PureLoveAndFeedCurationTest {
     val defaultOwner = OwnerConfig()
     assertFalse(defaultOwner.showContactEmail)
     assertTrue(defaultOwner.showOwnerHandle)
+    assertTrue(defaultOwner.showFounderSignature)
 
     val visibleOwner = OwnerConfig(
       ownerHandle = "@hello123",
       showOwnerHandle = false,
       contactEmail = "helloarit123@gmail.com",
-      showContactEmail = true
+      showContactEmail = true,
+      showFounderSignature = false
     )
     assertTrue(visibleOwner.showContactEmail)
     assertFalse(visibleOwner.showOwnerHandle)
+    assertFalse(visibleOwner.showFounderSignature)
     assertEquals("helloarit123@gmail.com", visibleOwner.contactEmail)
 
     val music = MusicAttachment(

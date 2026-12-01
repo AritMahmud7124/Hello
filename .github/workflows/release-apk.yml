@@ -1,0 +1,89 @@
+name: Build & Publish HELLO Android APK Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare keystore & environment
+        run: |
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Extract app versionName
+        id: app_ver
+        run: |
+          VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected Android versionName: $VER"
+
+      - name: Accept Android SDK licenses & verify platform
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_DIR" ]; then
+            mkdir -p "$SDK_DIR/licenses"
+            SDKMGR=$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n1 || true)
+            if [ -n "$SDKMGR" ] && [ -x "$SDKMGR" ]; then
+              yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            fi
+          fi
+
+      - name: Build Android APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK artifact
+        run: |
+          VER="${{ steps.app_ver.outputs.version }}"
+          cp app/build/outputs/apk/debug/app-debug.apk "hello-social-v${VER}.apk"
+          ls -lh "hello-social-v${VER}.apk"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hello-social-v${{ steps.app_ver.outputs.version }}-apk
+          path: hello-social-v${{ steps.app_ver.outputs.version }}.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.app_ver.outputs.version }}
+          name: HELLO v${{ steps.app_ver.outputs.version }}
+          body: |
+            ## HELLO Android v${{ steps.app_ver.outputs.version }} & Official Web
+            - Download `hello-social-v${{ steps.app_ver.outputs.version }}.apk` below to install or update HELLO on Android.
+            - Official Website: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          files: hello-social-v${{ steps.app_ver.outputs.version }}.apk
+          overwrite_files: true
+          make_latest: true
+          draft: false
+          prerelease: false

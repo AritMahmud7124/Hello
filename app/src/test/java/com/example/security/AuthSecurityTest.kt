@@ -110,4 +110,16 @@ class AuthSecurityTest {
     assertTrue(pinner.findMatchingPins("www.youtube.com").isNotEmpty())
     assertTrue(pinner.findMatchingPins("i.ytimg.com").isNotEmpty())
   }
+
+  @Test
+  fun vaultSingletonWarmUpAndAsyncIntegrity_initializeWithoutBlockingUiState() = kotlinx.coroutines.runBlocking {
+    val vaultA = EncryptedVaultStorage.getInstance(context)
+    val vaultB = EncryptedVaultStorage.getInstance(context)
+    assertTrue(vaultA === vaultB)
+    vaultA.warmUp()
+    assertTrue(vaultA.isInitialized)
+
+    val report = DeviceIntegrityChecker.assessAsync(context, strictDebugEnforcement = false)
+    assertFalse(report.isBlocked)
+  }
 }

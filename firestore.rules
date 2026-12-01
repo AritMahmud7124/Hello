@@ -495,15 +495,17 @@ service cloud.firestore {
 
     function isValidOwnerConfig(data) {
       return data.keys().hasAll(['ownerUid', 'ownerName', 'about', 'updatedAt']) &&
-             data.keys().hasOnly(['ownerUid', 'ownerName', 'ownerHandle', 'showOwnerHandle', 'ownerAvatar', 'about', 'contactEmail', 'showContactEmail', 'contactInfo', 'updatedAt']) &&
+             data.keys().hasOnly(['ownerUid', 'ownerName', 'ownerHandle', 'showOwnerHandle', 'ownerAvatar', 'secretLoveCoverUrl', 'about', 'contactEmail', 'showContactEmail', 'showFounderSignature', 'contactInfo', 'updatedAt']) &&
              isValidId(data.ownerUid) &&
              isValidString(data.ownerName, 1, 80) &&
              isValidOptionalString(data, 'ownerHandle', 40) &&
              (!('showOwnerHandle' in data) || data.showOwnerHandle is bool) &&
              isValidOptionalString(data, 'ownerAvatar', 1000) &&
+             isValidOptionalString(data, 'secretLoveCoverUrl', 1000) &&
              isValidString(data.about, 1, 600) &&
              isValidOptionalString(data, 'contactEmail', 160) &&
              (!('showContactEmail' in data) || data.showContactEmail is bool) &&
+             (!('showFounderSignature' in data) || data.showFounderSignature is bool) &&
              isValidOptionalString(data, 'contactInfo', 200) &&
              isValidTimestamp(data.updatedAt);
     }

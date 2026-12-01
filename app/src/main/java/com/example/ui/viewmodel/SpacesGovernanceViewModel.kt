@@ -711,12 +711,56 @@ class SpacesGovernanceViewModel(
     email: String,
     info: String,
     showContactEmail: Boolean = false,
-    showOwnerHandle: Boolean = true
+    showOwnerHandle: Boolean = true,
+    showFounderSignature: Boolean = true,
+    secretLoveCoverUrl: String? = null
   ) {
     viewModelScope.launch {
-      governanceRepository.updateOwnerProfile(name, handle, avatar, about, email, info, showContactEmail, showOwnerHandle)
+      governanceRepository.updateOwnerProfile(
+        name, handle, avatar, about, email, info, showContactEmail, showOwnerHandle, showFounderSignature, secretLoveCoverUrl
+      )
         .onSuccess { _feedback.value = "Owner profile updated!" }
         .onFailure { _feedback.value = it.localizedMessage ?: "Owner access required" }
+    }
+  }
+
+  fun updateSecretLoveCover(
+    context: Context,
+    rawUriOrUrl: String,
+    onRequiresFreshAuth: () -> Unit = {}
+  ) {
+    val clean = rawUriOrUrl.trim()
+    viewModelScope.launch {
+      val resolvedUrl = when {
+        clean.isBlank() -> ""
+        clean.startsWith("http://") || clean.startsWith("https://") || FirestoreMediaStore.isFirestoreMediaUri(clean) -> clean
+        else -> {
+          _isUploadingMedia.value = true
+          val uploadResult = socialRepository.uploadMedia(context, clean, "owner_covers")
+          _isUploadingMedia.value = false
+          uploadResult.getOrElse { err ->
+            _feedback.value = err.localizedMessage ?: "Secret Love cover upload failed"
+            return@launch
+          }
+        }
+      }
+      governanceRepository.updateSecretLoveCover(resolvedUrl)
+        .onSuccess {
+          _feedback.value = if (resolvedUrl.isBlank()) {
+            "Secret Love cover reset to default artwork!"
+          } else {
+            "Secret Love cover updated for all users!"
+          }
+        }
+        .onFailure { err ->
+          val msg = err.localizedMessage ?: "Owner access required"
+          if (msg.contains("PERMISSION_DENIED", ignoreCase = true) || msg.contains("recent", ignoreCase = true)) {
+            onRequiresFreshAuth()
+            _feedback.value = "Verify recent Google sign-in (<15m) to update Secret Love cover"
+          } else {
+            _feedback.value = err.unwrapFirestoreMessage("Could not update Secret Love cover")
+          }
+        }
     }
   }
 
@@ -748,6 +792,26 @@ class SpacesGovernanceViewModel(
             "Owner Contact Gmail is now Public"
           } else {
             "Owner Contact Gmail is now Hidden"
+          }
+        }
+        .onFailure { err ->
+          val msg = err.localizedMessage ?: "Owner access required"
+          if (msg.contains("PERMISSION_DENIED", ignoreCase = true) || msg.contains("recent", ignoreCase = true)) {
+            onRequiresFreshAuth()
+          }
+          _feedback.value = "Verify recent Google sign-in (<15m) to update Owner visibility"
+        }
+    }
+  }
+
+  fun toggleFounderSignatureVisibility(showPublic: Boolean, onRequiresFreshAuth: () -> Unit = {}) {
+    viewModelScope.launch {
+      governanceRepository.setOwnerVisibility(showFounderSignature = showPublic)
+        .onSuccess {
+          _feedback.value = if (showPublic) {
+            "Founder Signature is now Public"
+          } else {
+            "Founder Signature is now Hidden everywhere"
           }
         }
         .onFailure { err ->

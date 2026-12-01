@@ -2183,7 +2183,8 @@ fun StoryViewerDialog(
   }
 
   val activeStory = stories.getOrNull(currentIndex) ?: initialStory
-  val shouldPauseTimer = isPaused || isHoldingPause || isInputFocused || replyText.isNotEmpty() || showCommentsList || showShareSheet || showDeleteConfirm
+  var showMoreMenu by remember { mutableStateOf(false) }
+  val shouldPauseTimer = isPaused || isHoldingPause || isInputFocused || replyText.isNotEmpty() || showCommentsList || showShareSheet || showDeleteConfirm || showMoreMenu
 
   fun goToNextStory() {
     if (currentIndex < stories.lastIndex) {
@@ -2250,19 +2251,21 @@ fun StoryViewerDialog(
     usersById = usersById,
     me = me
   )
+  var isHighlightLocal by remember(activeStory.id, activeStory.isSavedHighlight) {
+    mutableStateOf(activeStory.isSavedHighlight)
+  }
 
   Dialog(
     onDismissRequest = onDismiss,
     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
   ) {
-    Box(
+    Column(
       modifier = Modifier
         .fillMaxSize()
         .background(Color.Black)
         .statusBarsPadding()
         .navigationBarsPadding()
         .imePadding()
-        .padding(12.dp)
     ) {
       val parsedOverlay = remember(activeStory.id, activeStory.overlaySpec) {
         StoryOverlaySpec.parse(activeStory.overlaySpec)
@@ -2272,237 +2275,13 @@ fun StoryViewerDialog(
         activeStory.musicLyrics.lines().map { it.trim() }.filter { it.isNotBlank() }
       }
 
-      if (activeStory.youtubeVideoId.isNotBlank()) {
-        YouTubeEmbedPlayerBox(
-          videoId = activeStory.youtubeVideoId,
-          isActive = !shouldPauseTimer,
-          modifier = Modifier.fillMaxSize(),
-          cornerRadius = 24.dp,
-          onVideoEnded = {
-            if (!incognitoPrivateViewing && activeStory.authorId != currentUserId) {
-              viewModel.trackEngagement(activeStory.id, activeStory.category, EngagementSignal.FULL_WATCH)
-            }
-            goToNextStory()
-          }
-        )
-      } else if (activeStory.mediaUri.isNotBlank() && activeStory.mediaType == "image") {
-        val storyImgFilter = remember(parsedOverlay.photoFilter) {
-          buildPhotoFilterColorMatrix(PhotoFilterPreset.fromName(parsedOverlay.photoFilter))
-            ?.let { ColorFilter.colorMatrix(ColorMatrix(it.array)) }
-        }
-        AsyncImage(
-          model = activeStory.mediaUri,
-          contentDescription = activeStory.caption.ifBlank { "Story photo" },
-          colorFilter = storyImgFilter,
-          modifier = Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color.Black),
-          contentScale = ContentScale.Fit
-        )
-      } else if (activeStory.mediaUri.isNotBlank() && activeStory.mediaType == "video") {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color.Black),
-          contentAlignment = Alignment.Center
-        ) {
-          VideoPlayerBox(
-            videoUri = activeStory.mediaUri,
-            modifier = Modifier.fillMaxSize(),
-            autoPlay = true,
-            isActive = !shouldPauseTimer,
-            defaultHeight = null,
-            cornerRadius = 24.dp,
-            showMediaController = false,
-            onVideoEnded = {
-              if (!incognitoPrivateViewing && activeStory.authorId != currentUserId) {
-                viewModel.trackEngagement(activeStory.id, activeStory.category, EngagementSignal.FULL_WATCH)
-              }
-              goToNextStory()
-            }
-          )
-        }
-      } else {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(storyGradient)),
-          contentAlignment = Alignment.Center
-        ) {
-          if (!hasCustomOverlay && activeStory.caption.isNotBlank()) {
-            Text(
-              text = activeStory.caption,
-              style = MaterialTheme.typography.headlineMedium,
-              fontWeight = FontWeight.Bold,
-              textAlign = TextAlign.Center,
-              color = Color.White,
-              modifier = Modifier.padding(28.dp)
-            )
-          }
-        }
-      }
-
-      // Render Saved Instagram-style Brush Strokes, Positioned Captions, Stickers, @Mentions & FB-Style Lyrics
-      BoxWithConstraints(
+      // 1. Top Progress Bars + Author Header + Optional Music Pill (dedicated non-overlapping header)
+      Column(
         modifier = Modifier
-          .fillMaxSize()
-          .clip(RoundedCornerShape(24.dp))
+          .fillMaxWidth()
+          .background(Color.Black)
+          .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
       ) {
-        val vw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val vh = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-
-        if (parsedOverlay.strokes.isNotEmpty()) {
-          Canvas(modifier = Modifier.fillMaxSize()) {
-            parsedOverlay.strokes.forEach { stroke ->
-              if (stroke.points.size >= 2) {
-                val path = Path().apply {
-                  moveTo(stroke.points.first().first * size.width, stroke.points.first().second * size.height)
-                  for (i in 1 until stroke.points.size) {
-                    lineTo(stroke.points[i].first * size.width, stroke.points[i].second * size.height)
-                  }
-                }
-                drawPath(
-                  path = path,
-                  color = parseHexColorSafe(stroke.colorHex),
-                  style = Stroke(
-                    width = (stroke.strokeWidthNorm * size.width).coerceIn(3f, 30f),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
-                  )
-                )
-              }
-            }
-          }
-        }
-
-        parsedOverlay.stickers.forEach { sticker ->
-          val pxX = (sticker.xNorm * vw) - vw / 2f
-          val pxY = (sticker.yNorm * vh) - vh / 2f
-          Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = Color.Black.copy(alpha = 0.45f),
-            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.25f)),
-            modifier = Modifier
-              .align(Alignment.Center)
-              .offset { IntOffset(pxX.roundToInt(), pxY.roundToInt()) }
-              .graphicsLayer(scaleX = sticker.scale, scaleY = sticker.scale)
-          ) {
-            Text(
-              sticker.text,
-              color = Color.White,
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-            )
-          }
-        }
-
-        parsedOverlay.mentions.forEach { mention ->
-          val pxX = (mention.xNorm * vw) - vw / 2f
-          val pxY = (mention.yNorm * vh) - vh / 2f
-          Surface(
-            shape = CircleShape,
-            color = Color.White.copy(alpha = 0.94f),
-            modifier = Modifier
-              .align(Alignment.Center)
-              .offset { IntOffset(pxX.roundToInt(), pxY.roundToInt()) }
-              .graphicsLayer(scaleX = mention.scale, scaleY = mention.scale)
-              .then(
-                if (mention.uid.isNotBlank() && onOpenProfile != null) {
-                  Modifier.clickable {
-                    onDismiss()
-                    onOpenProfile(mention.uid)
-                  }
-                } else Modifier
-              )
-          ) {
-            Text(
-              text = "@${mention.handle.removePrefix("@")}",
-              color = Color(0xFF1877F2),
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
-          }
-        }
-
-        if (hasCustomOverlay && activeStory.caption.isNotBlank()) {
-          val capPxX = (parsedOverlay.captionXNorm * vw) - vw / 2f
-          val capPxY = (parsedOverlay.captionYNorm * vh) - vh / 2f
-          val capFont = StoryFontStyle.fromId(parsedOverlay.captionFont)
-          val capBg = when (StoryCaptionBgMode.fromId(parsedOverlay.captionBgMode)) {
-            StoryCaptionBgMode.FILLED -> if (parsedOverlay.captionColorHex.equals("#111827", true)) Color.White else Color.Black.copy(alpha = 0.78f)
-            StoryCaptionBgMode.TRANSLUCENT -> Color.White.copy(alpha = 0.22f)
-            StoryCaptionBgMode.NONE -> Color.Transparent
-          }
-          val capColor = parseHexColorSafe(parsedOverlay.captionColorHex, Color.White)
-          Surface(
-            color = capBg,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-              .align(Alignment.Center)
-              .offset { IntOffset(capPxX.roundToInt(), capPxY.roundToInt()) }
-              .graphicsLayer(scaleX = parsedOverlay.captionScale, scaleY = parsedOverlay.captionScale)
-          ) {
-            Text(
-              text = activeStory.caption,
-              color = capColor,
-              fontFamily = capFont.family,
-              fontWeight = capFont.weight,
-              fontSize = 22.sp,
-              lineHeight = 27.sp,
-              textAlign = TextAlign.Center,
-              style = MaterialTheme.typography.headlineSmall.copy(
-                shadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1.5f), blurRadius = 6f)
-              ),
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-          }
-        }
-
-        if (lyricLines.isNotEmpty()) {
-          val activeIdx = (progress * lyricLines.size).toInt().coerceIn(0, lyricLines.lastIndex)
-          val lyrPxX = (parsedOverlay.lyricXNorm * vw) - vw / 2f
-          val lyrPxY = (parsedOverlay.lyricYNorm * vh) - vh / 2f
-          Box(
-            modifier = Modifier
-              .align(Alignment.Center)
-              .offset { IntOffset(lyrPxX.roundToInt(), lyrPxY.roundToInt()) }
-              .graphicsLayer(scaleX = parsedOverlay.lyricScale, scaleY = parsedOverlay.lyricScale)
-          ) {
-            StoryLyricOverlayBox(
-              lines = lyricLines,
-              activeLineIdx = activeIdx,
-              style = StoryLyricStyle.fromId(parsedOverlay.lyricStyle),
-              isEditingHint = false
-            )
-          }
-        }
-      }
-
-      // Top & bottom contrast scrims
-      Box(
-        modifier = Modifier
-          .align(Alignment.TopCenter)
-          .fillMaxWidth()
-          .height(160.dp)
-          .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-          .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
-      )
-      Box(
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .fillMaxWidth()
-          .height(270.dp)
-          .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
-          .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))))
-      )
-
-      // Top Segmented Progress + Author Bar + Facebook-style Music Header Pill
-      Column(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(10.dp)) {
         val totalSegments = stories.size.coerceAtLeast(1)
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -2518,15 +2297,18 @@ fun StoryViewerDialog(
               progress = { segmentProgress },
               modifier = Modifier
                 .weight(1f)
-                .height(3.5.dp)
+                .height(3.dp)
                 .clip(RoundedCornerShape(2.dp)),
               color = Color.White,
-              trackColor = Color.White.copy(alpha = 0.3f)
+              trackColor = Color.White.copy(alpha = 0.28f)
             )
           }
         }
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -2538,13 +2320,21 @@ fun StoryViewerDialog(
                   onOpenProfile(activeStory.authorId)
                 } else Modifier
               )
-              .padding(vertical = 2.dp)
+              .padding(vertical = 2.dp, horizontal = 2.dp)
           ) {
             UserAvatar(name = activeStoryAuthor.displayName, photoUrl = activeStoryAuthor.avatarUrl, size = 38.dp)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(activeStoryAuthor.displayName, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                  text = activeStoryAuthor.displayName,
+                  color = Color.White,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false)
+                )
                 Icon(
                   imageVector = if (activeStory.privacy == "friends") Icons.Rounded.Group else Icons.Rounded.Public,
                   contentDescription = activeStory.privacy,
@@ -2552,56 +2342,86 @@ fun StoryViewerDialog(
                   modifier = Modifier.size(13.dp)
                 )
               }
-              val effectiveHighlight = remember(activeStory.id, activeStory.isSavedHighlight) {
-                mutableStateOf(activeStory.isSavedHighlight)
-              }
               Text(
-                text = "${if (effectiveHighlight.value) "Saved on Profile ★" else "24h"} · ${formatTimestamp(activeStory.createdAt)} · ${activeStory.viewersCount} views" + if (shouldPauseTimer) " · Paused" else "",
-                color = Color.White.copy(alpha = 0.82f),
-                style = MaterialTheme.typography.labelSmall
+                text = "${if (isHighlightLocal) "Saved on Profile ★" else "24h"} · ${formatTimestamp(activeStory.createdAt)} · ${activeStory.viewersCount} views" + if (shouldPauseTimer) " · Paused" else "",
+                color = Color.White.copy(alpha = 0.78f),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
               )
             }
           }
           IconButton(onClick = { isPaused = !isPaused }) {
-            Icon(if (shouldPauseTimer) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = "Pause story", tint = Color.White)
+            Icon(
+              if (shouldPauseTimer) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+              contentDescription = if (shouldPauseTimer) "Resume story" else "Pause story",
+              tint = Color.White
+            )
           }
-          if (activeStory.authorId != currentUserId) {
+          Box {
             IconButton(
-              onClick = {
-                viewModel.markNotInterested("story_${activeStory.id}", activeStory.youtubeVideoId, activeStory.category)
-                goToNextStory()
-              },
-              modifier = Modifier.testTag("story_not_interested_button")
+              onClick = { showMoreMenu = true },
+              modifier = Modifier.testTag("story_more_actions_button")
             ) {
-              Icon(Icons.Rounded.ThumbDown, contentDescription = "Not interested in story", tint = Color.White)
+              Icon(Icons.Rounded.MoreHoriz, contentDescription = "Story options", tint = Color.White)
             }
-          }
-          if (activeStory.authorId == currentUserId && currentUserId.isNotBlank()) {
-            var isHighlightLocal by remember(activeStory.id, activeStory.isSavedHighlight) {
-              mutableStateOf(activeStory.isSavedHighlight)
-            }
-            IconButton(
-              onClick = {
-                isHighlightLocal = !isHighlightLocal
-                viewModel.toggleStoryHighlight(activeStory.copy(isSavedHighlight = !isHighlightLocal))
-              },
-              modifier = Modifier.testTag("story_highlight_toggle_button")
+            DropdownMenu(
+              expanded = showMoreMenu,
+              onDismissRequest = { showMoreMenu = false }
             ) {
-              Icon(
-                imageVector = if (isHighlightLocal) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                contentDescription = if (isHighlightLocal) "Remove from Highlights" else "Save to Highlights",
-                tint = if (isHighlightLocal) Color(0xFFFBBF24) else Color.White
+              if (activeStory.authorId == currentUserId && currentUserId.isNotBlank()) {
+                DropdownMenuItem(
+                  text = { Text(if (isHighlightLocal) "Remove from Highlights" else "Save to Highlights") },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = if (isHighlightLocal) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                      contentDescription = null,
+                      tint = if (isHighlightLocal) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurface
+                    )
+                  },
+                  onClick = {
+                    showMoreMenu = false
+                    isHighlightLocal = !isHighlightLocal
+                    viewModel.toggleStoryHighlight(activeStory.copy(isSavedHighlight = !isHighlightLocal))
+                  },
+                  modifier = Modifier.testTag("story_highlight_toggle_button")
+                )
+              }
+              DropdownMenuItem(
+                text = { Text("Share Story") },
+                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                onClick = {
+                  showMoreMenu = false
+                  showShareSheet = true
+                },
+                modifier = Modifier.testTag("story_share_button")
               )
+              if (activeStory.authorId != currentUserId) {
+                DropdownMenuItem(
+                  text = { Text("Not Interested") },
+                  leadingIcon = { Icon(Icons.Rounded.ThumbDown, contentDescription = null) },
+                  onClick = {
+                    showMoreMenu = false
+                    viewModel.markNotInterested("story_${activeStory.id}", activeStory.youtubeVideoId, activeStory.category)
+                    goToNextStory()
+                  },
+                  modifier = Modifier.testTag("story_not_interested_button")
+                )
+              }
+              if (activeStory.authorId == currentUserId && currentUserId.isNotBlank()) {
+                DropdownMenuItem(
+                  text = { Text("Delete Story", color = MaterialTheme.colorScheme.error) },
+                  leadingIcon = {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                  },
+                  onClick = {
+                    showMoreMenu = false
+                    showDeleteConfirm = true
+                  },
+                  modifier = Modifier.testTag("story_delete_button")
+                )
+              }
             }
-            IconButton(
-              onClick = { showDeleteConfirm = true },
-              modifier = Modifier.testTag("story_delete_button")
-            ) {
-              Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete story", tint = Color.White)
-            }
-          }
-          IconButton(onClick = { showShareSheet = true }, modifier = Modifier.testTag("story_share_button")) {
-            Icon(Icons.Rounded.Share, contentDescription = "Share story", tint = Color.White)
           }
           IconButton(onClick = onDismiss) {
             Icon(Icons.Rounded.Close, contentDescription = "Close story", tint = Color.White)
@@ -2622,68 +2442,267 @@ fun StoryViewerDialog(
         }
       }
 
-      // Middle Gesture Zone: tap left/right for Prev/Next, press-and-hold anywhere in middle to Pause
+      // 2. Centered Media Stage (occupies exact available height between Header and Footer, never overlapped)
       Box(
         modifier = Modifier
-          .fillMaxSize()
-          .padding(top = 132.dp, bottom = 245.dp)
-          .pointerInput(activeStory.id, stories.size, currentIndex) {
-            detectTapGestures(
-              onPress = {
-                isHoldingPause = true
-                tryAwaitRelease()
-                isHoldingPause = false
-              },
-              onTap = { offset ->
-                if (offset.x < size.width * 0.35f) {
-                  goToPrevStory()
-                } else {
-                  goToNextStory()
+          .weight(1f)
+          .fillMaxWidth()
+          .padding(horizontal = 4.dp)
+          .clip(RoundedCornerShape(18.dp))
+          .background(Color.Black),
+        contentAlignment = Alignment.Center
+      ) {
+        if (activeStory.youtubeVideoId.isNotBlank()) {
+          YouTubeEmbedPlayerBox(
+            videoId = activeStory.youtubeVideoId,
+            isActive = !shouldPauseTimer,
+            modifier = Modifier.fillMaxSize(),
+            cornerRadius = 18.dp,
+            onVideoEnded = {
+              if (!incognitoPrivateViewing && activeStory.authorId != currentUserId) {
+                viewModel.trackEngagement(activeStory.id, activeStory.category, EngagementSignal.FULL_WATCH)
+              }
+              goToNextStory()
+            }
+          )
+        } else if (activeStory.mediaUri.isNotBlank() && activeStory.mediaType == "image") {
+          val storyImgFilter = remember(parsedOverlay.photoFilter) {
+            buildPhotoFilterColorMatrix(PhotoFilterPreset.fromName(parsedOverlay.photoFilter))
+              ?.let { ColorFilter.colorMatrix(ColorMatrix(it.array)) }
+          }
+          AsyncImage(
+            model = activeStory.mediaUri,
+            contentDescription = activeStory.caption.ifBlank { "Story photo" },
+            colorFilter = storyImgFilter,
+            modifier = Modifier
+              .fillMaxSize()
+              .background(Color.Black),
+            contentScale = ContentScale.Fit
+          )
+        } else if (activeStory.mediaUri.isNotBlank() && activeStory.mediaType == "video") {
+          VideoPlayerBox(
+            videoUri = activeStory.mediaUri,
+            modifier = Modifier.fillMaxSize(),
+            autoPlay = true,
+            isActive = !shouldPauseTimer,
+            defaultHeight = null,
+            cornerRadius = 18.dp,
+            showMediaController = false,
+            onVideoEnded = {
+              if (!incognitoPrivateViewing && activeStory.authorId != currentUserId) {
+                viewModel.trackEngagement(activeStory.id, activeStory.category, EngagementSignal.FULL_WATCH)
+              }
+              goToNextStory()
+            }
+          )
+        } else {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(Brush.linearGradient(storyGradient)),
+            contentAlignment = Alignment.Center
+          ) {
+            if (!hasCustomOverlay && activeStory.caption.isNotBlank()) {
+              Text(
+                text = activeStory.caption,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                color = Color.White,
+                modifier = Modifier.padding(28.dp)
+              )
+            }
+          }
+        }
+
+        // Gesture layer behind clickable @mentions: tap left 35% -> Prev, tap right 65% -> Next, hold -> Pause
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(activeStory.id, stories.size, currentIndex) {
+              detectTapGestures(
+                onPress = {
+                  isHoldingPause = true
+                  tryAwaitRelease()
+                  isHoldingPause = false
+                },
+                onTap = { offset ->
+                  if (offset.x < size.width * 0.35f) {
+                    goToPrevStory()
+                  } else {
+                    goToNextStory()
+                  }
+                }
+              )
+            }
+        )
+
+        // Render Saved Brush Strokes, Positioned Captions, Stickers, @Mentions & Lyrics centered in Media Stage
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+          val vw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+          val vh = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+          if (parsedOverlay.strokes.isNotEmpty()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+              parsedOverlay.strokes.forEach { stroke ->
+                if (stroke.points.size >= 2) {
+                  val path = Path().apply {
+                    moveTo(stroke.points.first().first * size.width, stroke.points.first().second * size.height)
+                    for (i in 1 until stroke.points.size) {
+                      lineTo(stroke.points[i].first * size.width, stroke.points[i].second * size.height)
+                    }
+                  }
+                  drawPath(
+                    path = path,
+                    color = parseHexColorSafe(stroke.colorHex),
+                    style = Stroke(
+                      width = (stroke.strokeWidthNorm * size.width).coerceIn(3f, 30f),
+                      cap = StrokeCap.Round,
+                      join = StrokeJoin.Round
+                    )
+                  )
                 }
               }
+            }
+          }
+
+          parsedOverlay.stickers.forEach { sticker ->
+            val pxX = (sticker.xNorm * vw) - vw / 2f
+            val pxY = (sticker.yNorm * vh) - vh / 2f
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = Color.Black.copy(alpha = 0.45f),
+              border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.25f)),
+              modifier = Modifier
+                .align(Alignment.Center)
+                .offset { IntOffset(pxX.roundToInt(), pxY.roundToInt()) }
+                .graphicsLayer(scaleX = sticker.scale, scaleY = sticker.scale)
+            ) {
+              Text(
+                sticker.text,
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+              )
+            }
+          }
+
+          parsedOverlay.mentions.forEach { mention ->
+            val pxX = (mention.xNorm * vw) - vw / 2f
+            val pxY = (mention.yNorm * vh) - vh / 2f
+            Surface(
+              shape = CircleShape,
+              color = Color.White.copy(alpha = 0.94f),
+              modifier = Modifier
+                .align(Alignment.Center)
+                .offset { IntOffset(pxX.roundToInt(), pxY.roundToInt()) }
+                .graphicsLayer(scaleX = mention.scale, scaleY = mention.scale)
+                .then(
+                  if (mention.uid.isNotBlank() && onOpenProfile != null) {
+                    Modifier.clickable {
+                      onDismiss()
+                      onOpenProfile(mention.uid)
+                    }
+                  } else Modifier
+                )
+            ) {
+              Text(
+                text = "@${mention.handle.removePrefix("@")}",
+                color = Color(0xFF1877F2),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+              )
+            }
+          }
+
+          if (hasCustomOverlay && activeStory.caption.isNotBlank()) {
+            val capPxX = (parsedOverlay.captionXNorm * vw) - vw / 2f
+            val capPxY = (parsedOverlay.captionYNorm * vh) - vh / 2f
+            val capFont = StoryFontStyle.fromId(parsedOverlay.captionFont)
+            val capBg = when (StoryCaptionBgMode.fromId(parsedOverlay.captionBgMode)) {
+              StoryCaptionBgMode.FILLED -> if (parsedOverlay.captionColorHex.equals("#111827", true)) Color.White else Color.Black.copy(alpha = 0.78f)
+              StoryCaptionBgMode.TRANSLUCENT -> Color.White.copy(alpha = 0.22f)
+              StoryCaptionBgMode.NONE -> Color.Transparent
+            }
+            val capColor = parseHexColorSafe(parsedOverlay.captionColorHex, Color.White)
+            Surface(
+              color = capBg,
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .align(Alignment.Center)
+                .offset { IntOffset(capPxX.roundToInt(), capPxY.roundToInt()) }
+                .graphicsLayer(scaleX = parsedOverlay.captionScale, scaleY = parsedOverlay.captionScale)
+            ) {
+              Text(
+                text = activeStory.caption,
+                color = capColor,
+                fontFamily = capFont.family,
+                fontWeight = capFont.weight,
+                fontSize = 22.sp,
+                lineHeight = 27.sp,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                  shadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1.5f), blurRadius = 6f)
+                ),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+              )
+            }
+          }
+
+          if (lyricLines.isNotEmpty()) {
+            val activeIdx = (progress * lyricLines.size).toInt().coerceIn(0, lyricLines.lastIndex)
+            val lyrPxX = (parsedOverlay.lyricXNorm * vw) - vw / 2f
+            val lyrPxY = (parsedOverlay.lyricYNorm * vh) - vh / 2f
+            Box(
+              modifier = Modifier
+                .align(Alignment.Center)
+                .offset { IntOffset(lyrPxX.roundToInt(), lyrPxY.roundToInt()) }
+                .graphicsLayer(scaleX = parsedOverlay.lyricScale, scaleY = parsedOverlay.lyricScale)
+            ) {
+              StoryLyricOverlayBox(
+                lines = lyricLines,
+                activeLineIdx = activeIdx,
+                style = StoryLyricStyle.fromId(parsedOverlay.lyricStyle),
+                isEditingHint = false
+              )
+            }
+          }
+        }
+
+        // Floating Emoji Burst Feedback
+        androidx.compose.animation.AnimatedVisibility(
+          visible = burstEmoji != null,
+          enter = scaleIn() + fadeIn(),
+          exit = scaleOut() + fadeOut(),
+          modifier = Modifier.align(Alignment.Center)
+        ) {
+          Surface(
+            color = Color.Black.copy(alpha = 0.58f),
+            shape = CircleShape
+          ) {
+            Text(
+              text = burstEmoji.orEmpty(),
+              style = MaterialTheme.typography.displayMedium,
+              modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
             )
           }
-      )
+        }
 
-      // Floating Emoji Burst Feedback
-      AnimatedVisibility(
-        visible = burstEmoji != null,
-        enter = scaleIn() + fadeIn(),
-        exit = scaleOut() + fadeOut(),
-        modifier = Modifier.align(Alignment.Center)
-      ) {
-        Surface(
-          color = Color.Black.copy(alpha = 0.55f),
-          shape = CircleShape
+        // Expandable Comments & Reactions Drawer inside lower stage when toggled open
+        androidx.compose.animation.AnimatedVisibility(
+          visible = showCommentsList,
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(8.dp)
         ) {
-          Text(
-            text = burstEmoji.orEmpty(),
-            style = MaterialTheme.typography.displayMedium,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
-          )
-        }
-      }
-
-      // Bottom Caption (for legacy stories) + Comments Drawer + Quick Reactions + Comment Input
-      Column(
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .fillMaxWidth()
-          .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-      ) {
-        if (!hasCustomOverlay && activeStory.caption.isNotBlank() && activeStory.mediaType != "text") {
-          Surface(color = Color.Black.copy(alpha = 0.58f), shape = RoundedCornerShape(12.dp)) {
-            Text(activeStory.caption, color = Color.White, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-          }
-        }
-
-        AnimatedVisibility(visible = showCommentsList) {
           Surface(
-            color = Color(0xFF0E1320).copy(alpha = 0.92f),
-            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF0E1320).copy(alpha = 0.94f),
+            shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 380.dp)
+            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 340.dp)
           ) {
             Column(modifier = Modifier.fillMaxWidth()) {
               Row(
@@ -2697,7 +2716,7 @@ fun StoryViewerDialog(
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.Bold
                 )
-                IconButton(onClick = { showCommentsList = false }, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = { showCommentsList = false }, modifier = Modifier.size(32.dp)) {
                   Icon(Icons.Rounded.Close, contentDescription = "Close comments", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
                 }
               }
@@ -2739,6 +2758,32 @@ fun StoryViewerDialog(
             }
           }
         }
+      }
+
+      // 3. Dedicated Bottom Reply & Reaction Controls (never overlaps story media)
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(Color.Black)
+          .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        if (!hasCustomOverlay && activeStory.caption.isNotBlank() && activeStory.mediaType != "text") {
+          Surface(
+            color = Color.White.copy(alpha = 0.10f),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Text(
+              text = activeStory.caption,
+              color = Color.White,
+              style = MaterialTheme.typography.bodySmall,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+            )
+          }
+        }
 
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -2746,7 +2791,7 @@ fun StoryViewerDialog(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Surface(
-            color = Color.White.copy(alpha = 0.18f),
+            color = Color.White.copy(alpha = 0.15f),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
               .clickable { showCommentsList = !showCommentsList }
@@ -2760,7 +2805,7 @@ fun StoryViewerDialog(
               },
               color = Color.White,
               style = MaterialTheme.typography.labelSmall,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
           }
           Text(
@@ -2770,17 +2815,24 @@ fun StoryViewerDialog(
           )
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
           listOf("❤️", "🔥", "😂", "👏", "😍").forEach { emoji ->
             Surface(
-              color = Color.White.copy(alpha = 0.22f),
+              color = Color.White.copy(alpha = 0.16f),
               shape = RoundedCornerShape(20.dp),
               modifier = Modifier.clickable {
                 burstEmoji = emoji
                 viewModel.reactToStory(activeStory, emoji)
               }
             ) {
-              Text(emoji, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+              Text(
+                text = emoji,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+              )
             }
           }
         }
@@ -2798,7 +2850,7 @@ fun StoryViewerDialog(
           OutlinedTextField(
             value = replyText,
             onValueChange = { replyText = it.take(300) },
-            placeholder = { Text("Write a story comment...", color = Color.White.copy(alpha = 0.7f)) },
+            placeholder = { Text("Reply to story...", color = Color.White.copy(alpha = 0.65f)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { submitComment() }),
@@ -2807,10 +2859,10 @@ fun StoryViewerDialog(
               focusedTextColor = Color.White,
               unfocusedTextColor = Color.White,
               cursorColor = Color.White,
-              focusedContainerColor = Color.Black.copy(alpha = 0.68f),
-              unfocusedContainerColor = Color.Black.copy(alpha = 0.56f),
-              focusedBorderColor = Color.White.copy(alpha = 0.9f),
-              unfocusedBorderColor = Color.White.copy(alpha = 0.45f)
+              focusedContainerColor = Color.White.copy(alpha = 0.12f),
+              unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
+              focusedBorderColor = Color.White.copy(alpha = 0.85f),
+              unfocusedBorderColor = Color.White.copy(alpha = 0.35f)
             ),
             modifier = Modifier
               .weight(1f)
@@ -2818,7 +2870,7 @@ fun StoryViewerDialog(
               .testTag("story_comment_input")
           )
           Surface(
-            color = if (replyText.isNotBlank()) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.22f),
+            color = if (replyText.isNotBlank()) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f),
             shape = CircleShape,
             modifier = Modifier.size(48.dp)
           ) {

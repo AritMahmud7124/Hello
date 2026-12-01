@@ -30,7 +30,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import com.example.voicegesture.VoiceGestureScrollEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -213,7 +215,12 @@ fun PagesScreen(
             onAction = { showCreate = true }
           )
         } else {
-          LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+          val pagesListState = rememberLazyListState()
+          VoiceGestureScrollEffect(
+            listState = pagesListState,
+            onSelectTopItem = { filteredPages.firstOrNull()?.let { selectedPageId = it.id } }
+          )
+          LazyColumn(state = pagesListState, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
             items(filteredPages, key = { it.id }) { page ->
               val isFollowing = currentUserId in page.followerUids
               val isCreator = currentUserId == page.creatorId
@@ -1272,7 +1279,13 @@ fun MarketplaceScreen(
           EmptyStateCard(Icons.Rounded.Storefront, "No listings match", "Post an item or adjust your filters.", actionLabel = strings.sellItem, onAction = { showCreate = true })
         } else {
           val rows = remember(filtered) { filtered.chunked(2) }
+          val mktListState = rememberLazyListState()
+          VoiceGestureScrollEffect(
+            listState = mktListState,
+            onSelectTopItem = { filtered.firstOrNull()?.let { detailListing = it } }
+          )
           LazyColumn(
+            state = mktListState,
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 16.dp)
           ) {

@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 
@@ -35,6 +37,34 @@ enum class AppLanguage(val code: String, val label: String, val greetingWord: St
   }
 }
 
+enum class CallerVoiceMode(val value: String, val label: String, val sampleLine: String) {
+  BOSS("boss", "Boss Mode", "\"Hello Boss, Alex is calling. Please pick up or ignore this call.\""),
+  VIP("vip", "VIP Mode", "\"Priority VIP alert. Alex is calling. Please pick up or ignore this call.\""),
+  STANDARD("standard", "Standard", "\"Incoming call from Alex. Please pick up or ignore this call.\"");
+
+  companion object {
+    fun fromValue(v: String?): CallerVoiceMode = entries.firstOrNull { it.value == v } ?: BOSS
+  }
+}
+
+data class AppPreferencesSnapshot(
+  val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val language: AppLanguage = AppLanguage.EN,
+  val searchHistory: List<String> = emptyList(),
+  val reelsAutoAdvance: Boolean = true,
+  val reelsRegion: String = "GLOBAL",
+  val incognitoHideStatus: Boolean = false,
+  val incognitoPrivateViewing: Boolean = false,
+  val disappearingChat24h: Boolean = false,
+  val voiceGestureEnabled: Boolean = false,
+  val gestureCameraEnabled: Boolean = true,
+  val callerVoiceAnnouncementEnabled: Boolean = false,
+  val callerVoiceMode: CallerVoiceMode = CallerVoiceMode.BOSS
+) {
+  val incognitoAnyActive: Boolean
+    get() = incognitoHideStatus || incognitoPrivateViewing || disappearingChat24h
+}
+
 class AppPreferences(private val context: Context) {
   private val themeKey = stringPreferencesKey("theme_mode")
   private val langKey = stringPreferencesKey("app_language")
@@ -45,6 +75,9 @@ class AppPreferences(private val context: Context) {
   private val incognitoPrivateViewingKey = booleanPreferencesKey("incognito_private_viewing")
   private val disappearingChat24hKey = booleanPreferencesKey("disappearing_chat_24h")
   private val voiceGestureEnabledKey = booleanPreferencesKey("voice_gesture_enabled")
+  private val gestureCameraEnabledKey = booleanPreferencesKey("gesture_camera_enabled")
+  private val callerVoiceAnnouncementEnabledKey = booleanPreferencesKey("caller_voice_announcement_enabled")
+  private val callerVoiceModeKey = stringPreferencesKey("caller_voice_mode")
 
   val themeMode: Flow<ThemeMode> = context.helloPrefsDataStore.data.map { prefs ->
     ThemeMode.fromValue(prefs[themeKey])
@@ -82,11 +115,46 @@ class AppPreferences(private val context: Context) {
     prefs[voiceGestureEnabledKey] ?: false
   }
 
+  val gestureCameraEnabled: Flow<Boolean> = context.helloPrefsDataStore.data.map { prefs ->
+    prefs[gestureCameraEnabledKey] ?: true
+  }
+
+  val callerVoiceAnnouncementEnabled: Flow<Boolean> = context.helloPrefsDataStore.data.map { prefs ->
+    prefs[callerVoiceAnnouncementEnabledKey] ?: false
+  }
+
+  val callerVoiceMode: Flow<CallerVoiceMode> = context.helloPrefsDataStore.data.map { prefs ->
+    CallerVoiceMode.fromValue(prefs[callerVoiceModeKey])
+  }
+
   val incognitoAnyActive: Flow<Boolean> = context.helloPrefsDataStore.data.map { prefs ->
     (prefs[incognitoHideStatusKey] == true) ||
       (prefs[incognitoPrivateViewingKey] == true) ||
       (prefs[disappearingChat24hKey] == true)
   }
+
+  val settingsSnapshot: Flow<AppPreferencesSnapshot> = context.helloPrefsDataStore.data
+    .map { prefs -> mapSnapshot(prefs) }
+    .distinctUntilChanged()
+
+  suspend fun readInitialSnapshot(): AppPreferencesSnapshot =
+    mapSnapshot(context.helloPrefsDataStore.data.first())
+
+  private fun mapSnapshot(prefs: Preferences): AppPreferencesSnapshot =
+    AppPreferencesSnapshot(
+      themeMode = ThemeMode.fromValue(prefs[themeKey]),
+      language = AppLanguage.fromCode(prefs[langKey]),
+      searchHistory = decodeHistory(prefs[searchHistoryKey]),
+      reelsAutoAdvance = prefs[reelsAutoAdvanceKey] ?: true,
+      reelsRegion = prefs[reelsRegionKey] ?: "GLOBAL",
+      incognitoHideStatus = prefs[incognitoHideStatusKey] ?: false,
+      incognitoPrivateViewing = prefs[incognitoPrivateViewingKey] ?: false,
+      disappearingChat24h = prefs[disappearingChat24hKey] ?: false,
+      voiceGestureEnabled = prefs[voiceGestureEnabledKey] ?: false,
+      gestureCameraEnabled = prefs[gestureCameraEnabledKey] ?: true,
+      callerVoiceAnnouncementEnabled = prefs[callerVoiceAnnouncementEnabledKey] ?: false,
+      callerVoiceMode = CallerVoiceMode.fromValue(prefs[callerVoiceModeKey])
+    )
 
   suspend fun setThemeMode(mode: ThemeMode) {
     context.helloPrefsDataStore.edit { it[themeKey] = mode.value }
@@ -126,6 +194,18 @@ class AppPreferences(private val context: Context) {
 
   suspend fun setVoiceGestureEnabled(enabled: Boolean) {
     context.helloPrefsDataStore.edit { it[voiceGestureEnabledKey] = enabled }
+  }
+
+  suspend fun setGestureCameraEnabled(enabled: Boolean) {
+    context.helloPrefsDataStore.edit { it[gestureCameraEnabledKey] = enabled }
+  }
+
+  suspend fun setCallerVoiceAnnouncementEnabled(enabled: Boolean) {
+    context.helloPrefsDataStore.edit { it[callerVoiceAnnouncementEnabledKey] = enabled }
+  }
+
+  suspend fun setCallerVoiceMode(mode: CallerVoiceMode) {
+    context.helloPrefsDataStore.edit { it[callerVoiceModeKey] = mode.value }
   }
 
   suspend fun addSearchHistory(query: String) {

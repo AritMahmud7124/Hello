@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.MutualCrushMatch
 import com.example.data.model.MutualMatchPhase
@@ -113,11 +114,12 @@ fun SecretLoveScreen(
   me: PublicUser?,
   currentUserId: String,
   isFeatureEnabled: Boolean = true,
+  secretLoveCoverUrl: String = "",
   vaultStorage: EncryptedVaultStorage? = null
 ) {
   val context = LocalContext.current
   val strings = LocalAppStrings.current
-  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage(context) }
+  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage.getInstance(context) }
 
   val inboxState by spacesVm.receivedSecretLoves.collectAsStateWithLifecycle()
   val sentList by spacesVm.sentSecretLoves.collectAsStateWithLifecycle()
@@ -162,12 +164,23 @@ fun SecretLoveScreen(
         .height(126.dp)
         .clip(RoundedCornerShape(22.dp))
     ) {
-      Image(
-        painter = painterResource(id = R.drawable.img_secret_love_art),
-        contentDescription = "Secret Love banner",
-        modifier = Modifier.fillMaxSize(),
-        contentScale = ContentScale.Crop
-      )
+      if (secretLoveCoverUrl.isNotBlank()) {
+        AsyncImage(
+          model = secretLoveCoverUrl,
+          contentDescription = "Secret Love banner",
+          modifier = Modifier.fillMaxSize(),
+          contentScale = ContentScale.Crop,
+          placeholder = painterResource(id = R.drawable.img_secret_love_art),
+          error = painterResource(id = R.drawable.img_secret_love_art)
+        )
+      } else {
+        Image(
+          painter = painterResource(id = R.drawable.img_secret_love_art),
+          contentDescription = "Secret Love banner",
+          modifier = Modifier.fillMaxSize(),
+          contentScale = ContentScale.Crop
+        )
+      }
       Box(
         modifier = Modifier
           .fillMaxSize()

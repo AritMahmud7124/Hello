@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
@@ -56,6 +57,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.resolveLiveAuthor
 import com.example.ui.viewmodel.CommunityViewModel
+import com.example.voicegesture.VoiceGestureScrollEffect
 
 @Composable
 fun FriendsScreen(
@@ -93,7 +95,11 @@ fun FriendsScreen(
     requests.filter { it.fromUid == currentUserId && it.status == "pending" }.associateBy { it.toUid }
   }
 
+  val listState = rememberLazyListState()
+  VoiceGestureScrollEffect(listState = listState)
+
   LazyColumn(
+    state = listState,
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)

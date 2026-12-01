@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -51,7 +53,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,8 +67,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.AuthSignInResult
 import com.example.security.AuthRateLimiter
@@ -80,7 +84,9 @@ import com.example.ui.components.openExternalUrl
 import com.example.ui.theme.HelloAmber
 import com.example.ui.theme.HelloCoral
 import com.example.ui.theme.HelloTheme
+import com.example.security.DeviceIntegrityReport
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -89,22 +95,24 @@ fun AuthScreen(
   authRepository: AuthRepository,
   onAuthenticated: () -> Unit,
   vaultStorage: EncryptedVaultStorage? = null,
-  signInScope: CoroutineScope? = null
+  signInScope: CoroutineScope? = null,
+  integrityReport: DeviceIntegrityReport? = null
 ) {
   val context = LocalContext.current
-  val localScope = rememberCoroutineScope()
-  val effectiveScope = remember(signInScope, context, localScope) {
-    signInScope ?: (context as? LifecycleOwner)?.lifecycleScope ?: localScope
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val activity = remember(context) { context.findActivity() }
+  val effectiveScope = remember(signInScope, activity, lifecycleOwner) {
+    signInScope
+      ?: (activity as? LifecycleOwner)?.lifecycleScope
+      ?: lifecycleOwner.lifecycleScope
   }
-  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage(context) }
+  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage.getInstance(context) }
   val rateLimiter = remember(vault) { AuthRateLimiter(vault) }
-  val integrityReport = remember(context) {
-    DeviceIntegrityChecker.assess(context, vault.isStrictTamperModeEnabled)
-  }
 
   var isLoading by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
   var rateLimitState by remember { mutableStateOf(rateLimiter.getState()) }
+  var autoSignInJob by remember { mutableStateOf<Job?>(null) }
 
   LaunchedEffect(rateLimitState.isLockedOut) {
     while (rateLimiter.getState().isLockedOut) {
@@ -115,19 +123,28 @@ fun AuthScreen(
   }
 
   LaunchedEffect(Unit) {
-    if (!rateLimitState.isLockedOut) {
-      effectiveScope.launch {
-        val autoSuccess = authRepository.attemptAutoSignIn(context)
-        if (autoSuccess) {
-          authRepository.refreshAndVerifyIdToken(vault)
-          authRepository.syncSecurityState(
-            failedAttempts = 0,
-            lockoutUntilMs = 0L,
-            lastAttemptMs = System.currentTimeMillis(),
-            biometricEnabled = vault.isBiometricLockEnabled,
-            integrityReport = integrityReport
-          )
-          onAuthenticated()
+    if (!rateLimitState.isLockedOut && !isLoading) {
+      withFrameNanos { }
+      lifecycleOwner.withResumed { }
+      delay(1500L)
+      val autoContext = activity ?: context
+      autoSignInJob = effectiveScope.launch {
+        try {
+          val autoSuccess = authRepository.attemptAutoSignIn(autoContext)
+          if (autoSuccess) {
+            val resolvedReport = integrityReport ?: DeviceIntegrityChecker.assessAsync(context, vault.isStrictTamperModeEnabled)
+            authRepository.refreshAndVerifyIdToken(vault)
+            authRepository.syncSecurityState(
+              failedAttempts = 0,
+              lockoutUntilMs = 0L,
+              lastAttemptMs = System.currentTimeMillis(),
+              biometricEnabled = vault.isBiometricLockEnabled,
+              integrityReport = resolvedReport
+            )
+            onAuthenticated()
+          }
+        } finally {
+          autoSignInJob = null
         }
       }
     }
@@ -139,58 +156,60 @@ fun AuthScreen(
     if (currentLimit.isLockedOut) {
       errorMessage = "Security cooldown active. Retry in ${currentLimit.remainingSeconds}s."
     } else {
-      val activity = context as? Activity
-      if (activity == null) {
+      val hostActivity = activity
+      if (hostActivity == null) {
         errorMessage = "Activity context unavailable for Google Sign-In."
       } else if (!isLoading) {
         isLoading = true
         errorMessage = null
+        autoSignInJob?.cancel()
+        autoSignInJob = null
         effectiveScope.launch {
-          when (val res = authRepository.signInWithGoogle(activity)) {
-            is AuthSignInResult.Success -> {
-              rateLimiter.recordSuccess()
-              rateLimitState = rateLimiter.getState()
-              authRepository.refreshAndVerifyIdToken(vault)
-              val remote = authRepository.fetchBackendLockout()
-              if (remote != null && remote.second > System.currentTimeMillis()) {
-                rateLimitState = rateLimiter.syncRemoteLockout(remote.first, remote.second)
-                authRepository.logSecurityEvent(
-                  eventType = "rate_limit_triggered",
-                  detail = "Backend lockout enforced on login",
-                  integritySummary = integrityReport.summary
-                )
-                authRepository.signOut(context, vault)
-                isLoading = false
-                errorMessage = "Backend cooldown active. Retry in ${rateLimitState.remainingSeconds}s."
-              } else {
-                authRepository.syncSecurityState(
-                  failedAttempts = 0,
-                  lockoutUntilMs = 0L,
-                  lastAttemptMs = System.currentTimeMillis(),
-                  biometricEnabled = vault.isBiometricLockEnabled,
-                  integrityReport = integrityReport
-                )
-                authRepository.logSecurityEvent(
-                  eventType = "sign_in_verified",
-                  detail = "Google Credential Manager + ID Token verified",
-                  integritySummary = integrityReport.summary
-                )
-                isLoading = false
-                onAuthenticated()
+          try {
+            when (val res = authRepository.signInWithGoogle(hostActivity)) {
+              is AuthSignInResult.Success -> {
+                rateLimiter.recordSuccess()
+                rateLimitState = rateLimiter.getState()
+                val resolvedReport = integrityReport ?: DeviceIntegrityChecker.assessAsync(context, vault.isStrictTamperModeEnabled)
+                authRepository.refreshAndVerifyIdToken(vault)
+                val remote = authRepository.fetchBackendLockout()
+                if (remote != null && remote.second > System.currentTimeMillis()) {
+                  rateLimitState = rateLimiter.syncRemoteLockout(remote.first, remote.second)
+                  authRepository.logSecurityEvent(
+                    eventType = "rate_limit_triggered",
+                    detail = "Backend lockout enforced on login",
+                    integritySummary = resolvedReport.summary
+                  )
+                  authRepository.signOut(context, vault)
+                  errorMessage = "Backend cooldown active. Retry in ${rateLimitState.remainingSeconds}s."
+                } else {
+                  authRepository.syncSecurityState(
+                    failedAttempts = 0,
+                    lockoutUntilMs = 0L,
+                    lastAttemptMs = System.currentTimeMillis(),
+                    biometricEnabled = vault.isBiometricLockEnabled,
+                    integrityReport = resolvedReport
+                  )
+                  authRepository.logSecurityEvent(
+                    eventType = "sign_in_verified",
+                    detail = "Google Credential Manager + ID Token verified",
+                    integritySummary = resolvedReport.summary
+                  )
+                  onAuthenticated()
+                }
+              }
+              is AuthSignInResult.Cancelled -> Unit
+              is AuthSignInResult.Error -> {
+                rateLimitState = rateLimiter.recordFailure()
+                errorMessage = if (rateLimitState.isLockedOut) {
+                  "Repeated failed sign-ins. Locked for ${rateLimitState.remainingSeconds}s."
+                } else {
+                  res.message
+                }
               }
             }
-            is AuthSignInResult.Cancelled -> {
-              isLoading = false
-            }
-            is AuthSignInResult.Error -> {
-              isLoading = false
-              rateLimitState = rateLimiter.recordFailure()
-              errorMessage = if (rateLimitState.isLockedOut) {
-                "Repeated failed sign-ins. Locked for ${rateLimitState.remainingSeconds}s."
-              } else {
-                res.message
-              }
-            }
+          } finally {
+            isLoading = false
           }
         }
       }
@@ -204,6 +223,12 @@ fun AuthScreen(
     onGoogleSignInClick = launchGoogleSignIn,
     rateLimitState = rateLimitState
   )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
 }
 
 @Composable

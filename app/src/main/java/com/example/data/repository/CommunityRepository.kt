@@ -569,12 +569,17 @@ class CommunityRepository(
 
   // --- MESSENGER AUDIO & VIDEO CALL SIGNALING ---
   fun observeActiveCalls(userId: String): Flow<List<MessengerCall>> =
+    if (userId.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList()) else
     db.collection("calls")
       .whereArrayContains("participantUids", userId)
       .snapshots()
       .map { snap ->
         val nowMs = System.currentTimeMillis()
-        snap.toObjects(MessengerCall::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        snap.documents.mapNotNull { doc ->
+          runCatching {
+            doc.toObject(MessengerCall::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          }.getOrNull()
+        }
           .filter { call ->
             when (call.status) {
               "ringing" -> kotlin.math.abs(nowMs - call.startedAtMs) < 180_000L
@@ -648,6 +653,7 @@ class CommunityRepository(
   }
 
   suspend fun answerCall(callId: String): Result<Unit> = runCatching {
+    require(callId.isNotBlank()) { "Missing callId" }
     val uid = requireUserId()
     db.collection("calls").document(callId).update(
       mapOf(
@@ -663,6 +669,7 @@ class CommunityRepository(
   }
 
   suspend fun endOrDeclineCall(call: MessengerCall, newStatus: String): Result<Unit> = runCatching {
+    require(call.id.isNotBlank()) { "Missing callId" }
     requireUserId()
     val safeStatus = if (newStatus in listOf("ended", "declined", "missed")) newStatus else "ended"
     db.collection("calls").document(call.id).update(
@@ -679,10 +686,15 @@ class CommunityRepository(
   }
 
   fun observeCallSignals(callId: String): Flow<List<CallSignal>> =
+    if (callId.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList()) else
     db.collection("calls").document(callId).collection("signals")
       .snapshots()
       .map { snap ->
-        snap.toObjects(CallSignal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        snap.documents.mapNotNull { doc ->
+          runCatching {
+            doc.toObject(CallSignal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          }.getOrNull()
+        }
           .sortedWith(
             compareBy<CallSignal>(
               { it.createdAt?.seconds ?: Long.MAX_VALUE },
@@ -705,6 +717,7 @@ class CommunityRepository(
     sdpMLineIndex: Int = 0,
     candidate: String = ""
   ): Result<Unit> = runCatching {
+    require(callId.isNotBlank()) { "Missing callId" }
     val uid = requireUserId()
     val safeType = if (type in listOf("offer", "answer", "ice")) type else "ice"
     db.collection("calls").document(callId).collection("signals").document().set(

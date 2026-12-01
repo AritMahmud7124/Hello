@@ -9,7 +9,7 @@ import com.example.security.PinnedNetworkClient
 class HelloApplication : Application(), ImageLoaderFactory {
   override fun newImageLoader(): ImageLoader =
     ImageLoader.Builder(this)
-      .callFactory(PinnedNetworkClient.client)
+      .callFactory { request -> PinnedNetworkClient.client.newCall(request) }
       .components {
         add(FirestoreMediaFetcher.Factory(applicationContext))
       }

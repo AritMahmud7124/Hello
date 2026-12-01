@@ -34,6 +34,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.model.AppNotification
 import com.example.data.model.MessengerCall
+import com.example.data.preferences.AppPreferences
 import com.example.notifications.HelloFirebaseMessagingService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -51,16 +52,58 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+import kotlinx.coroutines.flow.update
 
 object HelloCallRuntimeState {
   private val _isAppForeground = MutableStateFlow(false)
   val isAppForeground: StateFlow<Boolean> = _isAppForeground.asStateFlow()
 
+  private val _ignoredCallIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+  val ignoredCallIdsFlow: StateFlow<Set<String>> = _ignoredCallIdsFlow.asStateFlow()
+
+  val ignoredCallIds: Set<String>
+    get() = _ignoredCallIdsFlow.value
+
+  @Volatile
+  var isCallerVoiceSpeakingNow: Boolean = false
+    private set
+
+  @Volatile
+  var lastCallerVoiceStoppedAtMs: Long = 0L
+    private set
+
+  @Volatile
+  var hasActiveRingingNotification: Boolean = false
+
   val handledNotifIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
   fun setForeground(foreground: Boolean) {
     _isAppForeground.value = foreground
+  }
+
+  fun setCallerVoiceSpeaking(speaking: Boolean) {
+    val wasSpeaking = isCallerVoiceSpeakingNow
+    isCallerVoiceSpeakingNow = speaking
+    if (wasSpeaking && !speaking) {
+      lastCallerVoiceStoppedAtMs = System.currentTimeMillis()
+    }
+  }
+
+  fun ignoreCallLocally(callId: String) {
+    if (callId.isBlank()) return
+    _ignoredCallIdsFlow.update { current ->
+      val trimmed = if (current.size > 40) current.toList().takeLast(30).toSet() else current
+      trimmed + callId
+    }
+  }
+
+  fun pruneIgnoredCallIds(activeRingingIds: Set<String>) {
+    _ignoredCallIdsFlow.update { current ->
+      if (current.isEmpty()) current else current.intersect(activeRingingIds)
+    }
   }
 }
 
@@ -85,6 +128,7 @@ class IncomingCallListenerService : Service() {
     const val ACTION_START = "com.example.calls.ACTION_START"
     const val ACTION_STOP = "com.example.calls.ACTION_STOP"
     const val ACTION_DECLINE_CALL = "com.example.calls.ACTION_DECLINE_CALL"
+    const val ACTION_IGNORE_CALL = "com.example.calls.ACTION_IGNORE_CALL"
     const val ACTION_ANSWER_CALL = "com.example.calls.ACTION_ANSWER_CALL"
     const val ACTION_CLEAR_RINGING = "com.example.calls.ACTION_CLEAR_RINGING"
 
@@ -118,9 +162,28 @@ class IncomingCallListenerService : Service() {
     }
 
     fun clearRingingNotification(context: Context) {
+      if (!HelloCallRuntimeState.hasActiveRingingNotification) return
+      HelloCallRuntimeState.hasActiveRingingNotification = false
       runCatching { NotificationManagerCompat.from(context).cancel(CALL_NOTIF_ID) }
       val intent = Intent(context, IncomingCallListenerService::class.java).apply {
         action = ACTION_CLEAR_RINGING
+      }
+      runCatching { context.startService(intent) }
+    }
+
+    /**
+     * Dismisses an incoming call alert locally on the user's device only.
+     * Caller keeps normal ringing state until timeout (never writes "declined").
+     */
+    fun ignoreCallLocally(context: Context, callId: String) {
+      if (callId.isNotBlank()) {
+        HelloCallRuntimeState.ignoreCallLocally(callId)
+      }
+      HelloCallRuntimeState.hasActiveRingingNotification = false
+      runCatching { NotificationManagerCompat.from(context).cancel(CALL_NOTIF_ID) }
+      val intent = Intent(context, IncomingCallListenerService::class.java).apply {
+        action = ACTION_IGNORE_CALL
+        putExtra(EXTRA_CALL_ID, callId)
       }
       runCatching { context.startService(intent) }
     }
@@ -134,12 +197,15 @@ class IncomingCallListenerService : Service() {
 
   private var activeRingingCall: MessengerCall? = null
   private var ringJob: Job? = null
+  private var voiceJob: Job? = null
   private var ringtone: Ringtone? = null
+  private var callerVoiceAnnouncer: CallerVoiceAnnouncer? = null
   private var toneFallback: ToneGenerator? = null
   private var vibrator: Vibrator? = null
   private var audioFocusRequest: AudioFocusRequest? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var notifBaselineLoaded = false
+  private val appPrefs by lazy { AppPreferences(applicationContext) }
 
   private val db: FirebaseFirestore by lazy {
     val dbId = applicationContext.getString(R.string.firestore_database_id)
@@ -174,6 +240,16 @@ class IncomingCallListenerService : Service() {
       }
 
       ACTION_CLEAR_RINGING -> {
+        stopRingingAndCancelNotif()
+        return START_STICKY
+      }
+
+      ACTION_IGNORE_CALL -> {
+        val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
+        if (callId.isNotBlank()) {
+          HelloCallRuntimeState.ignoreCallLocally(callId)
+        }
+        activeRingingCall = null
         stopRingingAndCancelNotif()
         return START_STICKY
       }
@@ -248,28 +324,40 @@ class IncomingCallListenerService : Service() {
       .whereArrayContains("participantUids", uid)
       .addSnapshotListener { snap, error ->
         if (error != null || snap == null) return@addSnapshotListener
-        val nowMs = System.currentTimeMillis()
-        val incoming = snap.toObjects(
-          MessengerCall::class.java,
-          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-        )
-          .filter { call ->
+        runCatching {
+          val nowMs = System.currentTimeMillis()
+          val allRingingIncoming = snap.documents.mapNotNull { doc ->
+            runCatching {
+              doc.toObject(
+                MessengerCall::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+              )
+            }.getOrNull()
+          }.filter { call ->
             call.status == "ringing" &&
               call.callerId != uid &&
               uid !in call.acceptedUids &&
               kotlin.math.abs(nowMs - call.startedAtMs) < 180_000L
           }
-          .maxByOrNull { it.startedAtMs }
 
-        if (incoming == null) {
-          activeRingingCall = null
-          stopRingingAndCancelNotif()
-        } else {
-          val previousId = activeRingingCall?.id
-          activeRingingCall = incoming
-          if (!HelloCallRuntimeState.isAppForeground.value && previousId != incoming.id) {
-            triggerBackgroundIncomingCall(incoming)
+          HelloCallRuntimeState.pruneIgnoredCallIds(allRingingIncoming.map { it.id }.toSet())
+
+          val incoming = allRingingIncoming
+            .filterNot { it.id in HelloCallRuntimeState.ignoredCallIds }
+            .maxByOrNull { it.startedAtMs }
+
+          if (incoming == null) {
+            activeRingingCall = null
+            stopRingingAndCancelNotif()
+          } else {
+            val previousId = activeRingingCall?.id
+            activeRingingCall = incoming
+            if (!HelloCallRuntimeState.isAppForeground.value && previousId != incoming.id) {
+              triggerBackgroundIncomingCall(incoming)
+            }
           }
+        }.onFailure { err ->
+          Log.w(TAG, "Calls snapshot parse skipped: ${err.message}")
         }
       }
 
@@ -277,32 +365,40 @@ class IncomingCallListenerService : Service() {
       .collection("notifications")
       .addSnapshotListener { snap, error ->
         if (error != null || snap == null) return@addSnapshotListener
-        val list = snap.toObjects(
-          AppNotification::class.java,
-          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-        )
-        if (!notifBaselineLoaded) {
-          HelloCallRuntimeState.handledNotifIds.addAll(list.mapNotNull { it.id.takeIf(String::isNotBlank) })
-          notifBaselineLoaded = true
-          return@addSnapshotListener
-        }
-        list.forEach { notif ->
-          if (notif.id.isNotBlank() && notif.id !in HelloCallRuntimeState.handledNotifIds) {
-            HelloCallRuntimeState.handledNotifIds.add(notif.id)
-            val isCallSyntheticMessage = notif.type == "message" &&
-              (notif.title.contains("Incoming Audio Call", ignoreCase = true) ||
-                notif.title.contains("Incoming Video Call", ignoreCase = true))
-            if (!notif.isRead && !HelloCallRuntimeState.isAppForeground.value && !isCallSyntheticMessage) {
-              HelloFirebaseMessagingService.showLocalNotification(
-                context = this,
-                title = notif.title,
-                body = notif.body,
-                type = notif.type,
-                targetId = notif.targetId,
-                notificationKey = notif.id
+        runCatching {
+          val list = snap.documents.mapNotNull { doc ->
+            runCatching {
+              doc.toObject(
+                AppNotification::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
               )
+            }.getOrNull()
+          }
+          if (!notifBaselineLoaded) {
+            HelloCallRuntimeState.handledNotifIds.addAll(list.mapNotNull { it.id.takeIf(String::isNotBlank) })
+            notifBaselineLoaded = true
+            return@addSnapshotListener
+          }
+          list.forEach { notif ->
+            if (notif.id.isNotBlank() && notif.id !in HelloCallRuntimeState.handledNotifIds) {
+              HelloCallRuntimeState.handledNotifIds.add(notif.id)
+              val isCallSyntheticMessage = notif.type == "message" &&
+                (notif.title.contains("Incoming Audio Call", ignoreCase = true) ||
+                  notif.title.contains("Incoming Video Call", ignoreCase = true))
+              if (!notif.isRead && !HelloCallRuntimeState.isAppForeground.value && !isCallSyntheticMessage) {
+                HelloFirebaseMessagingService.showLocalNotification(
+                  context = this,
+                  title = notif.title,
+                  body = notif.body,
+                  type = notif.type,
+                  targetId = notif.targetId,
+                  notificationKey = notif.id
+                )
+              }
             }
           }
+        }.onFailure { err ->
+          Log.w(TAG, "Notifications snapshot parse skipped: ${err.message}")
         }
       }
   }
@@ -317,7 +413,7 @@ class IncomingCallListenerService : Service() {
   private fun triggerBackgroundIncomingCall(call: MessengerCall) {
     ensureChannels()
     postIncomingCallNotification(call)
-    startRingingAudioAndVibration(call.id)
+    startRingingAudioAndVibration(call)
   }
 
   @SuppressLint("MissingPermission")
@@ -392,11 +488,25 @@ class IncomingCallListenerService : Service() {
 
     runCatching {
       NotificationManagerCompat.from(this).notify(CALL_NOTIF_ID, notification)
+      HelloCallRuntimeState.hasActiveRingingNotification = true
+    }
+  }
+
+  @Volatile
+  private var callerVoiceActiveForRing: Boolean = false
+  @Volatile
+  private var callerVoiceSpeakingForRing: Boolean = false
+
+  private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+      // Yield immediately if system/cellular telephony steals audio focus
+      stopRingingAudioOnly()
     }
   }
 
   @SuppressLint("MissingPermission", "WakelockTimeout")
-  private fun startRingingAudioAndVibration(callId: String) {
+  private fun startRingingAudioAndVibration(call: MessengerCall) {
+    val callId = call.id
     stopRingingAudioOnly()
 
     val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -418,13 +528,14 @@ class IncomingCallListenerService : Service() {
                 .build()
             )
             .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener(focusChangeListener)
             .build()
           audioFocusRequest = req
           audioManager.requestAudioFocus(req)
         } else {
           @Suppress("DEPRECATION")
           audioManager.requestAudioFocus(
-            null,
+            focusChangeListener,
             AudioManager.STREAM_RING,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
           )
@@ -464,6 +575,7 @@ class IncomingCallListenerService : Service() {
           .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
           isLooping = true
+          volume = 1.0f
         }
         play()
       }
@@ -475,16 +587,48 @@ class IncomingCallListenerService : Service() {
       null
     }
 
+    voiceJob = serviceScope.launch {
+      val voiceEnabled = runCatching { appPrefs.callerVoiceAnnouncementEnabled.first() }.getOrDefault(false)
+      if (!voiceEnabled || activeRingingCall?.id != callId || HelloCallRuntimeState.isAppForeground.value) {
+        callerVoiceActiveForRing = false
+        return@launch
+      }
+      callerVoiceActiveForRing = true
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        runCatching { ringtone?.volume = 0.14f }
+      }
+      val mode = runCatching { appPrefs.callerVoiceMode.first() }
+        .getOrDefault(com.example.data.preferences.CallerVoiceMode.BOSS)
+      callerVoiceAnnouncer = CallerVoiceAnnouncer(applicationContext).apply {
+        start(
+          callerName = call.callerName,
+          isVideoCall = call.callType == "video",
+          mode = mode
+        ) { speaking ->
+          callerVoiceSpeakingForRing = speaking
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { ringtone?.volume = if (speaking) 0.03f else 0.14f }
+          } else {
+            runCatching {
+              if (speaking) ringtone?.stop()
+              else if (activeRingingCall?.id == callId && ringtone?.isPlaying == false) ringtone?.play()
+            }
+          }
+        }
+      }
+    }
+
     ringJob = serviceScope.launch {
       val startMs = System.currentTimeMillis()
       while (System.currentTimeMillis() - startMs < 45_000L && activeRingingCall?.id == callId) {
         if (ringtone != null) {
           runCatching {
-            if (ringtone?.isPlaying == false) {
+            val mutePreApiPForSpeech = Build.VERSION.SDK_INT < Build.VERSION_CODES.P && callerVoiceSpeakingForRing
+            if (!mutePreApiPForSpeech && ringtone?.isPlaying == false) {
               ringtone?.play()
             }
           }
-        } else {
+        } else if (!callerVoiceActiveForRing) {
           runCatching { toneFallback?.startTone(ToneGenerator.TONE_PROP_BEEP2, 850) }
         }
         delay(1400L)
@@ -496,9 +640,20 @@ class IncomingCallListenerService : Service() {
   }
 
   private fun stopRingingAudioOnly() {
+    callerVoiceActiveForRing = false
+    callerVoiceSpeakingForRing = false
     ringJob?.cancel()
     ringJob = null
-    runCatching { ringtone?.stop() }
+    voiceJob?.cancel()
+    voiceJob = null
+    runCatching { callerVoiceAnnouncer?.stop() }
+    callerVoiceAnnouncer = null
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        ringtone?.volume = 1.0f
+      }
+      ringtone?.stop()
+    }
     ringtone = null
     runCatching {
       toneFallback?.stopTone()
@@ -508,16 +663,16 @@ class IncomingCallListenerService : Service() {
     runCatching { vibrator?.cancel() }
     vibrator = null
     val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    if (audioManager != null && !HelloCallRuntimeState.isAppForeground.value) {
+    if (audioManager != null) {
       runCatching {
-        if (audioManager.mode == AudioManager.MODE_RINGTONE) {
-          audioManager.mode = AudioManager.MODE_NORMAL
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         } else {
           @Suppress("DEPRECATION")
-          audioManager.abandonAudioFocus(null)
+          audioManager.abandonAudioFocus(focusChangeListener)
+        }
+        if (audioManager.mode == AudioManager.MODE_RINGTONE && (!HelloCallRuntimeState.isAppForeground.value || activeRingingCall == null)) {
+          audioManager.mode = AudioManager.MODE_NORMAL
         }
       }
     }
@@ -531,18 +686,24 @@ class IncomingCallListenerService : Service() {
   }
 
   private fun stopRingingAndCancelNotif() {
+    HelloCallRuntimeState.hasActiveRingingNotification = false
     stopRingingAudioOnly()
     runCatching { NotificationManagerCompat.from(this).cancel(CALL_NOTIF_ID) }
   }
 
   private fun declineCallInFirestore(callId: String) {
-    db.collection("calls").document(callId).update(
-      mapOf(
-        "status" to "declined",
-        "endedAtMs" to System.currentTimeMillis(),
-        "updatedAt" to FieldValue.serverTimestamp()
-      )
-    ).addOnFailureListener { e ->
+    if (callId.isBlank()) return
+    runCatching {
+      db.collection("calls").document(callId).update(
+        mapOf(
+          "status" to "declined",
+          "endedAtMs" to System.currentTimeMillis(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).addOnFailureListener { e ->
+        Log.w(TAG, "Decline call failed: ${e.message}")
+      }
+    }.onFailure { e ->
       Log.w(TAG, "Decline call failed: ${e.message}")
     }
   }

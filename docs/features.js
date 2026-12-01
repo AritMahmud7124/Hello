@@ -206,10 +206,112 @@ export async function sharePostToFeed(post, noteText) {
   }
 }
 
+let storyTimerInterval = null;
+
+export function clearStoryViewerTimer() {
+  if (storyTimerInterval) {
+    clearInterval(storyTimerInterval);
+    storyTimerInterval = null;
+  }
+}
+
+export function getVisibleStoriesForViewer() {
+  const { state } = ctx;
+  const uid = state.user?.uid;
+  const friendSet = new Set((state.friendships || []).flatMap((f) => f.participantUids || []).filter((x) => x !== uid));
+  let filtered = state.stories || [];
+  if (state.storyFilter === 'mine') filtered = filtered.filter((s) => s.authorId === uid);
+  else if (state.storyFilter === 'friends') filtered = filtered.filter((s) => friendSet.has(s.authorId));
+  else if (state.storyFilter === 'photos') filtered = filtered.filter((s) => s.mediaType === 'image' && Boolean(s.mediaUri));
+  else if (state.storyFilter === 'videos') filtered = filtered.filter((s) => (s.mediaType === 'video' && Boolean(s.mediaUri)) || Boolean(s.youtubeVideoId));
+  else if (state.storyFilter === 'highlights') filtered = filtered.filter((s) => Boolean(s.isSavedHighlight));
+  if (state.activeStory && !filtered.some((s) => s.id === state.activeStory.id)) {
+    return [state.activeStory];
+  }
+  return filtered.length ? filtered : (state.activeStory ? [state.activeStory] : []);
+}
+
+function startStoryProgressTimer(story) {
+  clearStoryViewerTimer();
+  const { state, helpers } = ctx;
+  state.storyViewerProgress = 0;
+  const isVideo = Boolean(story?.mediaUri && story?.mediaType === 'video');
+  const stepPerTick = isVideo ? 0.25 : 1.35;
+  storyTimerInterval = setInterval(() => {
+    if (!state.activeStory || state.activeStory.id !== story.id) {
+      clearStoryViewerTimer();
+      return;
+    }
+    if (state.storyViewerPaused || state.storyInputFocused) return;
+    if (isVideo) {
+      const vid = document.getElementById('storyViewerVideo');
+      if (vid && vid.duration && Number.isFinite(vid.duration) && vid.duration > 0) {
+        state.storyViewerProgress = Math.min(100, (vid.currentTime / vid.duration) * 100);
+      } else {
+        state.storyViewerProgress = Math.min(100, (state.storyViewerProgress || 0) + stepPerTick);
+      }
+    } else {
+      state.storyViewerProgress = Math.min(100, (state.storyViewerProgress || 0) + stepPerTick);
+    }
+    const bar = document.getElementById('storyActiveProgressFill');
+    if (bar) bar.style.width = `${state.storyViewerProgress}%`;
+    if (!isVideo && state.storyViewerProgress >= 100) {
+      clearStoryViewerTimer();
+      nextStoryStep();
+    }
+  }, 80);
+}
+
+export function nextStoryStep() {
+  const { state, helpers } = ctx;
+  const list = getVisibleStoriesForViewer();
+  const idx = list.findIndex((s) => s.id === state.activeStory?.id);
+  if (idx >= 0 && idx < list.length - 1) {
+    openStoryWithTracking(list[idx + 1]);
+  } else {
+    clearStoryViewerTimer();
+    state.activeStory = null;
+    state.storyViewerPaused = false;
+    state.storyInputFocused = false;
+    helpers.render();
+  }
+}
+
+export function prevStoryStep() {
+  const { state, helpers } = ctx;
+  const list = getVisibleStoriesForViewer();
+  const idx = list.findIndex((s) => s.id === state.activeStory?.id);
+  if (idx > 0) {
+    openStoryWithTracking(list[idx - 1]);
+  } else if (state.activeStory) {
+    startStoryProgressTimer(state.activeStory);
+    const bar = document.getElementById('storyActiveProgressFill');
+    if (bar) bar.style.width = '0%';
+  } else {
+    helpers.render();
+  }
+}
+
+export function toggleStoryViewerPause() {
+  const { state, helpers } = ctx;
+  state.storyViewerPaused = !state.storyViewerPaused;
+  const vid = document.getElementById('storyViewerVideo');
+  if (vid) {
+    if (state.storyViewerPaused) vid.pause();
+    else vid.play().catch(() => {});
+  }
+  helpers.render();
+}
+
 export async function openStoryWithTracking(story) {
   const { state, db, fs, helpers } = ctx;
+  clearStoryViewerTimer();
   state.activeStory = story;
+  state.storyViewerPaused = false;
+  state.storyInputFocused = false;
+  state.storyViewerProgress = 0;
   helpers.render();
+  startStoryProgressTimer(story);
   try {
     const snap = await fs.getDocs(fs.collection(db, 'stories', story.id, 'reactions'));
     state.storyReactionsById[story.id] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -263,6 +365,7 @@ export async function deleteStoryItem(storyId) {
   const { state, db, fs, helpers } = ctx;
   try {
     await fs.deleteDoc(fs.doc(db, 'stories', storyId));
+    clearStoryViewerTimer();
     state.activeStory = null;
     helpers.showBanner('Story deleted.');
   } catch (e) {
@@ -995,7 +1098,7 @@ export function openPrivateMatchChat(matchId) {
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
     helpers.render();
-  });
+  }, (err) => console.warn('Listener [match_chat]:', err?.code || err?.message));
   helpers.render();
 }
 
@@ -1071,15 +1174,26 @@ export async function saveOwnerConfig(form) {
   if (!isVerifiedOwnerUser()) return;
   try {
     const ref = fs.doc(db, 'app_config', 'owner');
+    const showSig = form.showFounderSignature !== undefined
+      ? Boolean(form.showFounderSignature)
+      : (state.ownerConfig?.showFounderSignature !== false);
+    const avatarUrl = form.ownerAvatar !== undefined
+      ? String(form.ownerAvatar || '').trim().slice(0, 1000)
+      : (state.ownerConfig?.ownerAvatar || state.me?.photoUrl || state.user.photoURL || '');
+    const coverUrl = form.secretLoveCoverUrl !== undefined
+      ? String(form.secretLoveCoverUrl || '').trim().slice(0, 1000)
+      : (state.ownerConfig?.secretLoveCoverUrl || '');
     const payload = {
       ownerUid: state.ownerConfig?.ownerUid || state.user.uid,
       ownerName: (form.ownerName || 'HELLO Founder').trim().slice(0, 80) || 'HELLO Founder',
       ownerHandle: (form.ownerHandle || '@hello_owner').trim().slice(0, 40),
       showOwnerHandle: Boolean(form.showOwnerHandle),
-      ownerAvatar: state.ownerConfig?.ownerAvatar || state.me?.photoUrl || state.user.photoURL || '',
+      ownerAvatar: avatarUrl,
+      secretLoveCoverUrl: coverUrl,
       about: (form.about || 'Founder & Architect of HELLO Social Network.').trim().slice(0, 600),
       contactEmail: (form.contactEmail || state.user.email || '').trim().slice(0, 160),
       showContactEmail: Boolean(form.showContactEmail),
+      showFounderSignature: showSig,
       contactInfo: (form.contactInfo || '').trim().slice(0, 200),
       updatedAt: fs.serverTimestamp()
     };
@@ -1094,6 +1208,137 @@ export async function saveOwnerConfig(form) {
     } else {
       helpers.showBanner(e?.message || 'Could not save Owner config.', true);
     }
+  }
+}
+
+export async function saveOwnerAvatar(rawUrlOrFile) {
+  const { state, db, fs, helpers } = ctx;
+  if (!isVerifiedOwnerUser()) return;
+  try {
+    let finalUrl = '';
+    if (rawUrlOrFile && typeof rawUrlOrFile === 'object' && rawUrlOrFile instanceof File) {
+      if (helpers.uploadMediaBlob) {
+        finalUrl = await helpers.uploadMediaBlob(rawUrlOrFile, '', 'Uploading Owner Picture...');
+      }
+    } else {
+      finalUrl = String(rawUrlOrFile || '').trim().slice(0, 1000);
+    }
+    const ref = fs.doc(db, 'app_config', 'owner');
+    const existing = await fs.getDoc(ref);
+    if (!existing.exists()) {
+      await saveOwnerConfig({
+        ownerName: state.ownerConfig?.ownerName || state.me?.displayName || 'HELLO Founder',
+        ownerHandle: state.ownerConfig?.ownerHandle || '@hello_owner',
+        showOwnerHandle: state.ownerConfig?.showOwnerHandle !== false,
+        about: state.ownerConfig?.about || 'Founder & Architect of HELLO Social Network.',
+        contactEmail: state.ownerConfig?.contactEmail || state.user.email || '',
+        showContactEmail: Boolean(state.ownerConfig?.showContactEmail),
+        showFounderSignature: state.ownerConfig?.showFounderSignature !== false,
+        contactInfo: state.ownerConfig?.contactInfo || '',
+        ownerAvatar: finalUrl
+      });
+      return;
+    }
+    await fs.updateDoc(ref, {
+      ownerAvatar: finalUrl,
+      updatedAt: fs.serverTimestamp()
+    });
+    state.ownerConfig = { ...(state.ownerConfig || {}), ownerAvatar: finalUrl };
+    helpers.showBanner(finalUrl ? 'Owner Picture updated!' : 'Owner Picture reset to default.');
+    helpers.render();
+  } catch (e) {
+    if (e?.code === 'permission-denied') {
+      helpers.showBanner('Recent Google verification (<15 min) required. Click "Verify Session (<15m)" first.', true);
+    } else {
+      helpers.showBanner(e?.message || 'Could not update Owner Picture.', true);
+    }
+  }
+}
+
+export async function saveSecretLoveCover(rawUrlOrFile) {
+  const { state, db, fs, helpers } = ctx;
+  if (!isVerifiedOwnerUser()) return;
+  try {
+    let finalUrl = '';
+    if (rawUrlOrFile && typeof rawUrlOrFile === 'object' && rawUrlOrFile instanceof File) {
+      if (helpers.uploadMediaBlob) {
+        finalUrl = await helpers.uploadMediaBlob(rawUrlOrFile, '', 'Uploading Secret Love cover...');
+      }
+    } else {
+      finalUrl = String(rawUrlOrFile || '').trim().slice(0, 1000);
+    }
+    const ref = fs.doc(db, 'app_config', 'owner');
+    const existing = await fs.getDoc(ref);
+    if (!existing.exists()) {
+      await saveOwnerConfig({
+        ownerName: state.ownerConfig?.ownerName || state.me?.displayName || 'HELLO Founder',
+        ownerHandle: state.ownerConfig?.ownerHandle || '@hello_owner',
+        showOwnerHandle: state.ownerConfig?.showOwnerHandle !== false,
+        about: state.ownerConfig?.about || 'Founder & Architect of HELLO Social Network.',
+        contactEmail: state.ownerConfig?.contactEmail || state.user.email || '',
+        showContactEmail: Boolean(state.ownerConfig?.showContactEmail),
+        showFounderSignature: state.ownerConfig?.showFounderSignature !== false,
+        contactInfo: state.ownerConfig?.contactInfo || '',
+        secretLoveCoverUrl: finalUrl
+      });
+      return;
+    }
+    await fs.updateDoc(ref, {
+      secretLoveCoverUrl: finalUrl,
+      updatedAt: fs.serverTimestamp()
+    });
+    state.ownerConfig = { ...(state.ownerConfig || {}), secretLoveCoverUrl: finalUrl };
+    helpers.showBanner(finalUrl ? 'Secret Love cover updated for all users!' : 'Secret Love cover reset to default.');
+    helpers.render();
+  } catch (e) {
+    if (e?.code === 'permission-denied') {
+      helpers.showBanner('Recent Google verification (<15 min) required. Click "Verify Session (<15m)" first.', true);
+    } else {
+      helpers.showBanner(e?.message || 'Could not update Secret Love cover.', true);
+    }
+  }
+}
+
+export async function setOwnerSignatureVisibility(showPublic) {
+  const { state, db, fs, helpers } = ctx;
+  if (!isVerifiedOwnerUser()) return false;
+  const next = Boolean(showPublic);
+  try {
+    const ref = fs.doc(db, 'app_config', 'owner');
+    const existing = await fs.getDoc(ref);
+    if (!existing.exists()) {
+      const payload = {
+        ownerUid: state.ownerConfig?.ownerUid || state.user.uid,
+        ownerName: (document.getElementById('ocOwnerName')?.value || state.ownerConfig?.ownerName || state.me?.displayName || 'HELLO Founder').trim().slice(0, 80) || 'HELLO Founder',
+        ownerHandle: (document.getElementById('ocOwnerHandle')?.value || state.ownerConfig?.ownerHandle || '@hello_owner').trim().slice(0, 40),
+        showOwnerHandle: document.getElementById('ocShowHandle')?.checked ?? (state.ownerConfig?.showOwnerHandle !== false),
+        ownerAvatar: state.ownerConfig?.ownerAvatar || state.me?.photoUrl || state.user.photoURL || '',
+        secretLoveCoverUrl: state.ownerConfig?.secretLoveCoverUrl || '',
+        about: (document.getElementById('ocAbout')?.value || state.ownerConfig?.about || 'Founder & Architect of HELLO Social Network.').trim().slice(0, 600),
+        contactEmail: (document.getElementById('ocEmail')?.value || state.ownerConfig?.contactEmail || state.user.email || '').trim().slice(0, 160),
+        showContactEmail: Boolean(document.getElementById('ocShowEmail')?.checked ?? state.ownerConfig?.showContactEmail),
+        showFounderSignature: next,
+        contactInfo: (document.getElementById('ocContactInfo')?.value || state.ownerConfig?.contactInfo || '').trim().slice(0, 200),
+        updatedAt: fs.serverTimestamp()
+      };
+      await fs.setDoc(ref, payload);
+      state.ownerConfig = { ...payload };
+    } else {
+      await fs.updateDoc(ref, {
+        showFounderSignature: next,
+        updatedAt: fs.serverTimestamp()
+      });
+      state.ownerConfig = { ...(state.ownerConfig || {}), showFounderSignature: next };
+    }
+    helpers.showBanner(next ? 'Founder Signature is now Public' : 'Founder Signature is now Hidden everywhere');
+    return true;
+  } catch (e) {
+    if (e?.code === 'permission-denied') {
+      helpers.showBanner('Recent Google verification (<15 min) required. Click "Verify Session (<15m)" first.', true);
+    } else {
+      helpers.showBanner(e?.message || 'Could not update signature visibility.', true);
+    }
+    return false;
   }
 }
 
@@ -1256,7 +1501,7 @@ export function renderSosTab() {
 
 export function renderSecretLoveFull() {
   const { state, helpers } = ctx;
-  const { esc, fmtTime, avatarHtml } = helpers;
+  const { esc, fmtTime, avatarHtml, mediaSrc } = helpers;
   const uid = state.user.uid;
   const allowLove = state.me?.acceptSecretLove !== false;
   const now = Date.now();
@@ -1265,12 +1510,23 @@ export function renderSecretLoveFull() {
   const unlockedMatches = state.mutualMatches.filter((m) => now >= (m.revealAtMs || Infinity));
   const selectedRecUid = state.secretSendRecipientUid || peers[0]?.userId || peers[0]?.id || '';
   const activeTrial = state.devotionTrials.find((t) => t.recipientId === selectedRecUid);
+  const customCoverUrl = String(state.ownerConfig?.secretLoveCoverUrl || '').trim();
+  const coverSrc = customCoverUrl && typeof mediaSrc === 'function' ? mediaSrc(customCoverUrl) : customCoverUrl;
 
   return `
     <div style="display:flex;flex-direction:column;gap:14px;">
       <div class="love-hero">
-        <div style="font-size:22px;font-weight:800;">Secret Love ❤️ & Mutual Vault</div>
-        <div style="font-size:13.5px;opacity:0.92;margin-top:4px;">Anonymous notes, 7–365 Day Pure Love Quest, stealth Crush Picks & Mutual Vault synced with Android.</div>
+        ${customCoverUrl ? `
+          <img class="love-hero-bg" referrerpolicy="no-referrer" data-media-uri="${esc(customCoverUrl)}" src="${esc(coverSrc)}" alt="Secret Love cover" />
+          <div class="love-hero-scrim"></div>
+        ` : `
+          <img class="love-hero-bg" src="./secret-love-art.jpg" alt="Secret Love artwork" />
+          <div class="love-hero-scrim"></div>
+        `}
+        <div class="love-hero-content">
+          <div style="font-size:22px;font-weight:800;">Secret Love ❤️ &amp; Mutual Vault</div>
+          <div style="font-size:13.5px;opacity:0.92;margin-top:4px;">Anonymous notes, 7–365 Day Pure Love Quest, stealth Crush Picks &amp; Mutual Vault synced with Android.</div>
+        </div>
       </div>
 
       <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
@@ -1479,59 +1735,50 @@ export function renderSettingsTab() {
         </div>
       </div>
 
-      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <h3 style="margin:0;">Voice &amp; Gesture Control (Hands-Free)</h3>
-          <span class="vg-live-pill ${state.vgEnabled ? 'is-on' : ''}">${state.vgEnabled ? '● Active · Listening &amp; Camera On' : 'Off · Battery Saver'}</span>
-        </div>
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
         <div class="setting-row">
-          <div style="flex:1;min-width:0;">
-            <div style="font-weight:700;">Voice &amp; Gesture Control</div>
-            <div class="muted">Off by default to save battery. Turn on to navigate, scroll, play Reels &amp; like posts hands-free using voice and front-camera hand gestures.</div>
-          </div>
+          <div style="font-weight:700;">Voice &amp; Gesture Control</div>
           <button class="btn ${state.vgEnabled ? 'btn-primary' : 'btn-secondary'}" id="toggleVoiceGestureBtn" type="button">${state.vgEnabled ? 'On ✓' : 'Off'}</button>
         </div>
+        <div class="setting-row">
+          <div style="font-weight:600;font-size:13px;">Camera Scan</div>
+          <button class="btn ${state.vgCameraEnabled ? 'btn-primary' : 'btn-secondary'}" id="toggleGestureCameraBtn" type="button">${state.vgCameraEnabled ? 'On ✓' : 'Off'}</button>
+        </div>
 
-        <div class="vg-guide-box">
-          <div class="vg-guide-title">How to Use Voice &amp; Gesture Control</div>
-          <div class="vg-guide-grid">
-            <div class="vg-guide-step">
-              <div class="vg-step-head">1. How to Turn On &amp; Permissions</div>
-              <p class="muted" style="margin:0;font-size:12.5px;line-height:1.45;">
-                Tap the toggle above to switch it <b>On</b>, then allow <b>Microphone</b> (for voice commands) and <b>Front Camera</b> (for hand tracking) when your browser asks. If you deny one or your browser lacks support, HELLO handles it safely without crashing.
-              </p>
-            </div>
-            <div class="vg-guide-step">
-              <div class="vg-step-head">2. Voice Commands You Can Say</div>
-              <div class="vg-cmd-chips">
-                <span class="vg-cmd-chip">"Open Home"</span>
-                <span class="vg-cmd-chip">"Open Reels"</span>
-                <span class="vg-cmd-chip">"Open Marketplace"</span>
-                <span class="vg-cmd-chip">"Open Profile"</span>
-                <span class="vg-cmd-chip">"Open Settings"</span>
-                <span class="vg-cmd-chip">"Scroll down" / "Up"</span>
-                <span class="vg-cmd-chip">"Next" / "Previous"</span>
-                <span class="vg-cmd-chip">"Play" / "Pause"</span>
-                <span class="vg-cmd-chip">"Like" / "Select"</span>
-                <span class="vg-cmd-chip">"Go back"</span>
-                <span class="vg-cmd-chip">"Turn off voice"</span>
-              </div>
-            </div>
-            <div class="vg-guide-step">
-              <div class="vg-step-head">3. Hand Gestures (Front Camera)</div>
-              <ul class="vg-gesture-list">
-                <li><b>Swipe Left:</b> Next Reel or Scroll Down</li>
-                <li><b>Swipe Right:</b> Previous Reel or Scroll Up</li>
-                <li><b>Open Palm (hold ~0.7s):</b> Pause/Play Reel or Go Back</li>
-                <li><b>Pinch or Thumbs-Up:</b> Like / Select current item</li>
-              </ul>
-            </div>
-            <div class="vg-guide-step">
-              <div class="vg-step-head">4. How Turning Off Releases Hardware</div>
-              <p class="muted" style="margin:0;font-size:12.5px;line-height:1.45;">
-                Switch the toggle <b>Off</b>, tap <b>Off</b> on the floating mini preview box, say <b>"Turn off voice"</b>, or switch browser tabs — HELLO immediately stops listening and turns off your camera &amp; microphone stream.
-              </p>
-            </div>
+        <div class="vg-guide-box vg-guide-compact">
+          <div class="vg-step-head">Hand Gestures (Front Camera)</div>
+          <ul class="vg-gesture-list">
+            <li>Swipe Left: Next Reel or Scroll Down</li>
+            <li>Swipe Right: Previous Reel or Scroll Up</li>
+            <li>Open Palm (hold ~0.7s): Pause/Play Reel or Go Back</li>
+            <li>Pinch or Thumbs-Up: Like / Select current item.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="setting-row">
+          <div>
+            <div style="font-weight:700;">Caller Voice Announcement</div>
+            <div class="muted">${state.callerVoiceEnabled ? `Active alongside ringtone (${state.callerVoiceMode === 'vip' ? 'VIP Mode' : (state.callerVoiceMode === 'standard' ? 'Standard' : 'Boss Mode')})` : 'Off — standard ringtone only for incoming calls'}</div>
+          </div>
+          <button class="btn ${state.callerVoiceEnabled ? 'btn-primary' : 'btn-secondary'}" id="toggleCallerVoiceBtn" type="button">${state.callerVoiceEnabled ? 'On ✓' : 'Off'}</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="font-weight:600;font-size:13px;">Boss / VIP Voice Mode</div>
+          <div class="chip-row">
+            ${[
+              ['boss', 'Boss Mode'],
+              ['vip', 'VIP Mode'],
+              ['standard', 'Standard']
+            ].map(([id, label]) => `<button type="button" class="filter-chip caller-voice-mode-btn ${(state.callerVoiceMode || 'boss') === id ? 'active' : ''}" data-caller-voice-mode="${id}">${label}</button>`).join('')}
+          </div>
+          <div class="muted" style="font-size:12px;">
+            ${state.callerVoiceMode === 'vip'
+              ? 'Preview: "Priority VIP alert. Alex is calling. Please pick up or ignore this call."'
+              : (state.callerVoiceMode === 'standard'
+                ? 'Preview: "Incoming call from Alex. Please pick up or ignore this call."'
+                : 'Preview: "Hello Boss, Alex is calling. Please pick up or ignore this call."')}
           </div>
         </div>
       </div>
@@ -1583,10 +1830,29 @@ export function renderSettingsTab() {
         `).join('')}
       </div>
 
+      <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="setting-row">
+          <h3 style="margin:0;">App Info &amp; New Version Download · HELLO</h3>
+          <span class="badge">Web v${esc(helpers.webVersion || '28')} · APK v${esc(helpers.appVersion || '1.8.8')}</span>
+        </div>
+        <div class="muted" style="font-size:13px;">Latest update: Owner-customizable Secret Love cover, Pro Voice &amp; Gesture Control, and Story cards &amp; viewer polish.</div>
+        <div style="padding:8px 10px;border-radius:10px;background:var(--elevated);font-size:12px;word-break:break-all;border:1px solid var(--border);"><strong>Android APK (v${esc(helpers.appVersion || '1.8.8')} Direct Download):</strong><br/>${esc(helpers.apkUrl || 'https://github.com/AritMahmud7124/Hello/releases/download/v1.8.8/hello-social-v1.8.8.apk')}</div>
+        ${state.ownerConfig?.showFounderSignature !== false ? `
+          <div class="founder-signature-block">
+            <img src="./founder-signature.png?v=20" alt="Verified founder handwritten signature" class="founder-signature-img" draggable="false" />
+            <div class="founder-signature-meta">${iconSvg('lock', 12)}<span>Founder Signature · Protected Build Asset</span></div>
+          </div>
+        ` : ''}
+      </div>
+
       <div class="card" style="display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-violet" id="installLaptopBtnSettings">${iconSvg('laptop', 16)}<span>Website &amp; Laptop App</span></button>
-          <a class="btn btn-secondary" href="${esc(helpers.apkUrl || '')}" target="_blank" rel="noopener noreferrer">${iconSvg('phone', 16)}<span>Android APK</span></a>
+          <a class="btn btn-primary apk-download-link" href="${esc(helpers.apkUrl || 'https://github.com/AritMahmud7124/Hello/releases/download/v1.8.8/hello-social-v1.8.8.apk')}" download="hello-social-v${esc(helpers.appVersion || '1.8.8')}.apk" rel="noopener noreferrer">${iconSvg('phone', 16)}<span>Download New APK (v${esc(helpers.appVersion || '1.8.8')})</span></a>
+          <button class="btn btn-violet" id="forceRefreshWebBtn" type="button">${iconSvg('check', 16)}<span>Update Website (Web v${esc(helpers.webVersion || '28')})</span></button>
+          <button class="btn btn-secondary" id="copyApkUrlSettingsBtn" type="button">${iconSvg('share', 15)}<span>Copy APK Link</span></button>
+          <button class="btn btn-secondary" id="installLaptopBtnSettings">${iconSvg('laptop', 16)}<span>All Download Options</span></button>
+          <a class="btn btn-secondary" href="${esc((helpers.releasesUrl || 'https://github.com/AritMahmud7124/Hello/releases') + '/latest')}" target="_blank" rel="noopener noreferrer">Latest Release</a>
+          <a class="btn btn-secondary" href="${esc(helpers.releasesUrl || 'https://github.com/AritMahmud7124/Hello/releases')}" target="_blank" rel="noopener noreferrer">All Releases</a>
         </div>
         <button class="btn btn-danger" id="signOutBtnSettings">${iconSvg('logout', 16)}<span>Sign Out</span></button>
       </div>
@@ -1596,13 +1862,26 @@ export function renderSettingsTab() {
 
 export function renderOwnerProfileTab() {
   const { state, helpers } = ctx;
-  const { esc, avatarHtml, iconSvg } = helpers;
+  const { esc, avatarHtml, iconSvg, mediaSrc } = helpers;
   const cfg = state.ownerConfig || {};
   const ownerName = cfg.ownerName || 'HELLO Founder';
   const showHandle = cfg.showOwnerHandle !== false;
   const showEmail = Boolean(cfg.showContactEmail);
+  const showSignature = cfg.showFounderSignature !== false;
+  const coverUrl = String(cfg.secretLoveCoverUrl || '').trim();
+  const coverSrc = coverUrl && typeof mediaSrc === 'function' ? mediaSrc(coverUrl) : coverUrl;
   return `
     <div style="display:flex;flex-direction:column;gap:14px;">
+      <div class="love-hero" style="padding:20px;">
+        <img class="love-hero-bg" referrerpolicy="no-referrer" ${coverUrl ? `data-media-uri="${esc(coverUrl)}" src="${esc(coverSrc)}"` : 'src="./secret-love-art.jpg"'} alt="Owner Space cover" />
+        <div class="love-hero-scrim"></div>
+        <div class="love-hero-content" style="display:flex;flex-direction:column;gap:6px;">
+          <span class="badge" style="width:fit-content;background:rgba(255,255,255,0.16);color:#fff;">👑 Owner Space (iSpace)</span>
+          <div style="font-size:21px;font-weight:800;">${esc(ownerName)} · Official Space</div>
+          <div style="font-size:13px;opacity:0.9;">Verified HELLO Founder profile, public updates, and direct community channels.</div>
+        </div>
+      </div>
+
       <div class="card" style="padding:22px;display:flex;flex-direction:column;gap:12px;">
         <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
           ${avatarHtml(ownerName, cfg.ownerAvatar || '', 72, false)}
@@ -1618,9 +1897,17 @@ export function renderOwnerProfileTab() {
         <div style="font-size:14.5px;line-height:1.55;">${esc(cfg.about || 'Founder & Lead Architect of HELLO Social Network.')}</div>
         ${showEmail && cfg.contactEmail ? `<div class="muted">Contact Email: <strong>${esc(cfg.contactEmail)}</strong></div>` : ''}
         ${cfg.contactInfo ? `<div class="muted">${esc(cfg.contactInfo)}</div>` : ''}
+        ${showSignature ? `
+          <div class="founder-signature-block">
+            <img src="./founder-signature.png?v=20" alt="Verified founder handwritten signature" class="founder-signature-img" draggable="false" />
+            <div class="founder-signature-meta">${iconSvg('lock', 12)}<span>Founder Signature · Verified &amp; Locked</span></div>
+          </div>
+        ` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${cfg.ownerUid && cfg.ownerUid !== state.user.uid ? `<button class="btn btn-primary msg-person-btn" data-uid="${esc(cfg.ownerUid)}">${iconSvg('chat', 16)}<span>Message Founder</span></button>` : ''}
           ${isVerifiedOwnerUser() ? `<button class="btn btn-violet" data-tab="owner_dashboard">Open Owner Command Center</button>` : ''}
+          <button class="btn btn-secondary" data-tab="secret_love">Open Secret Love Space</button>
+          <button class="btn btn-secondary" data-tab="sos">Emergency SOS Space</button>
         </div>
       </div>
     </div>
@@ -1693,14 +1980,58 @@ export function renderOwnerDashboardTab() {
           </div>
 
           <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-            <h3 style="margin:0;">Owner Verified Card</h3>
+            <h3 style="margin:0;">Owner Verified Card &amp; Secret Love Cover</h3>
             <input class="field" id="ocOwnerName" placeholder="Owner Display Name" value="${esc(oc.ownerName)}" />
             <input class="field" id="ocOwnerHandle" placeholder="@handle" value="${esc(oc.ownerHandle || '')}" />
             <label class="setting-row"><span>Show Owner Handle Publicly</span><input type="checkbox" id="ocShowHandle" ${oc.showOwnerHandle !== false ? 'checked' : ''} /></label>
             <textarea class="field" id="ocAbout" rows="2" placeholder="About Founder">${esc(oc.about || '')}</textarea>
             <input class="field" id="ocEmail" placeholder="Public Contact Email" value="${esc(oc.contactEmail || '')}" />
             <label class="setting-row"><span>Show Contact Email Publicly</span><input type="checkbox" id="ocShowEmail" ${oc.showContactEmail ? 'checked' : ''} /></label>
+            <label class="setting-row"><span>Show Founder Signature Publicly</span><input type="checkbox" id="ocShowSignature" ${oc.showFounderSignature !== false ? 'checked' : ''} /></label>
             <input class="field" id="ocContactInfo" placeholder="Extra Contact Info" value="${esc(oc.contactInfo || '')}" />
+
+            <div style="padding:12px;border-radius:14px;background:var(--elevated);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+              <div style="font-weight:700;font-size:14px;">Owner Picture (Avatar)</div>
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                ${helpers.avatarHtml(oc.ownerName || 'HELLO Founder', oc.ownerAvatar || '', 56, false)}
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <input type="file" id="ocOwnerAvatarFile" accept="image/*" style="display:none;" />
+                  <button type="button" class="btn btn-primary" id="pickOwnerAvatarBtn">Upload Owner Pic</button>
+                  <button type="button" class="btn btn-secondary" id="resetOwnerAvatarBtn" ${oc.ownerAvatar ? '' : 'disabled'}>Reset Default</button>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input class="field" id="ocOwnerAvatarUrl" placeholder="Owner Picture URL (optional)" value="${esc(oc.ownerAvatar || '')}" style="flex:1;" />
+                <button type="button" class="btn btn-secondary" id="saveOwnerAvatarUrlBtn">Apply Pic URL</button>
+              </div>
+            </div>
+
+            <div style="padding:12px;border-radius:14px;background:var(--elevated);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+              <div style="font-weight:700;font-size:14px;">Secret Love Cover Banner</div>
+              <div class="love-hero" style="padding:16px;min-height:84px;">
+                ${oc.secretLoveCoverUrl ? `
+                  <img class="love-hero-bg" referrerpolicy="no-referrer" data-media-uri="${esc(oc.secretLoveCoverUrl)}" src="${esc(typeof helpers.mediaSrc === 'function' ? helpers.mediaSrc(oc.secretLoveCoverUrl) : oc.secretLoveCoverUrl)}" alt="Secret Love cover preview" />
+                  <div class="love-hero-scrim"></div>
+                ` : `
+                  <img class="love-hero-bg" src="./secret-love-art.jpg" alt="Default Secret Love artwork" />
+                  <div class="love-hero-scrim"></div>
+                `}
+                <div class="love-hero-content">
+                  <div style="font-weight:800;font-size:15px;">${oc.secretLoveCoverUrl ? 'Live Custom Secret Love Cover' : 'Default Secret Love Artwork'}</div>
+                  <div style="font-size:12px;opacity:0.88;">Synced immediately to Android &amp; Website</div>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input type="file" id="ocSecretLoveCoverFile" accept="image/*" style="display:none;" />
+                <button type="button" class="btn btn-primary" id="pickSecretLoveCoverBtn">Upload Cover Photo</button>
+                <button type="button" class="btn btn-secondary" id="resetSecretLoveCoverBtn" ${oc.secretLoveCoverUrl ? '' : 'disabled'}>Reset Default</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input class="field" id="ocSecretLoveCoverUrl" placeholder="Cover Image URL (optional)" value="${esc(oc.secretLoveCoverUrl || '')}" style="flex:1;" />
+                <button type="button" class="btn btn-secondary" id="saveSecretLoveCoverUrlBtn">Apply URL</button>
+              </div>
+            </div>
+
             <button class="btn btn-primary" id="saveOwnerConfigBtn" style="align-self:flex-start;">Save Owner Card</button>
           </div>
         ` : ''}
@@ -2225,9 +2556,22 @@ export function bindFeatureEvents() {
     });
   });
 
-  // Stories Filters, Reactions, Highlight, Delete
+  // Stories Filters, Playback Controls, Reactions, Highlight, Delete
   document.querySelectorAll('[data-story-filter]').forEach((b) => {
     b.addEventListener('click', () => { state.storyFilter = b.getAttribute('data-story-filter'); helpers.render(); });
+  });
+  document.getElementById('storyPauseToggleBtn')?.addEventListener('click', toggleStoryViewerPause);
+  document.getElementById('storyPrevBtn')?.addEventListener('click', prevStoryStep);
+  document.getElementById('storyNextBtn')?.addEventListener('click', nextStoryStep);
+  document.getElementById('storyViewerVideo')?.addEventListener('ended', nextStoryStep);
+  const storyReplyEl = document.getElementById('storyReplyInput');
+  storyReplyEl?.addEventListener('focus', () => { ctx.state.storyInputFocused = true; });
+  storyReplyEl?.addEventListener('blur', () => { ctx.state.storyInputFocused = false; });
+  storyReplyEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('sendStoryReplyBtn')?.click();
+    }
   });
   document.querySelectorAll('.react-story-btn').forEach((b) => {
     b.addEventListener('click', () => {
@@ -2244,6 +2588,20 @@ export function bindFeatureEvents() {
   });
   document.getElementById('toggleStoryHighlightBtn')?.addEventListener('click', () => {
     if (state.activeStory) toggleStoryHighlight(state.activeStory);
+  });
+  document.getElementById('shareStoryBtn')?.addEventListener('click', async () => {
+    if (!state.activeStory) return;
+    const s = state.activeStory;
+    const url = `${window.location.origin}${window.location.pathname}#story-${s.id}`;
+    const text = s.caption ? `${s.authorName || 'HELLO'}'s Story: ${s.caption}` : `Check out ${s.authorName || 'this'} story on HELLO`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'HELLO Story', text, url });
+        return;
+      } catch (_) {}
+    }
+    try { await navigator.clipboard?.writeText(url); } catch (_) {}
+    helpers.showBanner('Story link copied to share!');
   });
   document.getElementById('deleteStoryBtn')?.addEventListener('click', () => {
     if (state.activeStory) deleteStoryItem(state.activeStory.id);
@@ -2434,6 +2792,17 @@ export function bindFeatureEvents() {
   document.getElementById('toggleVoiceGestureBtn')?.addEventListener('click', () => {
     helpers.toggleVoiceGesture?.();
   });
+  document.getElementById('toggleGestureCameraBtn')?.addEventListener('click', () => {
+    helpers.toggleGestureCamera?.();
+  });
+  document.getElementById('toggleCallerVoiceBtn')?.addEventListener('click', () => {
+    helpers.toggleCallerVoice?.();
+  });
+  document.querySelectorAll('.caller-voice-mode-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      helpers.setCallerVoiceMode?.(b.getAttribute('data-caller-voice-mode'));
+    });
+  });
   document.getElementById('settingsProfilePrivacy')?.addEventListener('change', async (e) => {
     if (!state.user) return;
     await fs.updateDoc(fs.doc(db, 'users_public', state.user.uid), {
@@ -2458,6 +2827,13 @@ export function bindFeatureEvents() {
       const cur = (state.privateUser || {})[k] !== false;
       await upsertPrivateUser({ [k]: !cur }).catch(() => {});
     });
+  });
+  document.getElementById('forceRefreshWebBtn')?.addEventListener('click', () => helpers.forceRefreshWebsiteApp?.());
+  document.getElementById('copyApkUrlSettingsBtn')?.addEventListener('click', async () => {
+    const url = helpers.apkUrl || '';
+    if (!url) return;
+    const ok = await helpers.copyTextSafe?.(url);
+    helpers.showBanner(ok ? `Android APK v${helpers.appVersion || '1.8.8'} link copied!` : `APK URL: ${url}`);
   });
   document.getElementById('installLaptopBtnSettings')?.addEventListener('click', () => helpers.openGetAppModal?.());
   document.getElementById('signOutBtnSettings')?.addEventListener('click', () => ctx.auth.signOut());
@@ -2573,6 +2949,41 @@ export function bindFeatureEvents() {
       allowNewRegistrations: document.getElementById('gsRegEnabled')?.checked
     });
   });
+  document.getElementById('ocShowSignature')?.addEventListener('change', async (e) => {
+    const el = e.currentTarget;
+    const ok = await setOwnerSignatureVisibility(el.checked);
+    if (!ok) el.checked = !el.checked;
+  });
+  document.getElementById('pickSecretLoveCoverBtn')?.addEventListener('click', () => {
+    document.getElementById('ocSecretLoveCoverFile')?.click();
+  });
+  document.getElementById('ocSecretLoveCoverFile')?.addEventListener('change', (e) => {
+    const file = e.target?.files?.[0];
+    if (file) saveSecretLoveCover(file);
+  });
+  document.getElementById('resetSecretLoveCoverBtn')?.addEventListener('click', () => {
+    const urlInput = document.getElementById('ocSecretLoveCoverUrl');
+    if (urlInput) urlInput.value = '';
+    saveSecretLoveCover('');
+  });
+  document.getElementById('saveSecretLoveCoverUrlBtn')?.addEventListener('click', () => {
+    saveSecretLoveCover(document.getElementById('ocSecretLoveCoverUrl')?.value || '');
+  });
+  document.getElementById('pickOwnerAvatarBtn')?.addEventListener('click', () => {
+    document.getElementById('ocOwnerAvatarFile')?.click();
+  });
+  document.getElementById('ocOwnerAvatarFile')?.addEventListener('change', (e) => {
+    const file = e.target?.files?.[0];
+    if (file) saveOwnerAvatar(file);
+  });
+  document.getElementById('resetOwnerAvatarBtn')?.addEventListener('click', () => {
+    const urlInput = document.getElementById('ocOwnerAvatarUrl');
+    if (urlInput) urlInput.value = '';
+    saveOwnerAvatar('');
+  });
+  document.getElementById('saveOwnerAvatarUrlBtn')?.addEventListener('click', () => {
+    saveOwnerAvatar(document.getElementById('ocOwnerAvatarUrl')?.value || '');
+  });
   document.getElementById('saveOwnerConfigBtn')?.addEventListener('click', () => {
     saveOwnerConfig({
       ownerName: document.getElementById('ocOwnerName')?.value,
@@ -2581,7 +2992,10 @@ export function bindFeatureEvents() {
       about: document.getElementById('ocAbout')?.value,
       contactEmail: document.getElementById('ocEmail')?.value,
       showContactEmail: document.getElementById('ocShowEmail')?.checked,
-      contactInfo: document.getElementById('ocContactInfo')?.value
+      showFounderSignature: document.getElementById('ocShowSignature')?.checked !== false,
+      contactInfo: document.getElementById('ocContactInfo')?.value,
+      ownerAvatar: document.getElementById('ocOwnerAvatarUrl')?.value,
+      secretLoveCoverUrl: document.getElementById('ocSecretLoveCoverUrl')?.value
     });
   });
   document.getElementById('addAdminBtn')?.addEventListener('click', () => {
@@ -2592,5 +3006,13 @@ export function bindFeatureEvents() {
   });
   document.querySelectorAll('.update-report-btn').forEach((b) => {
     b.addEventListener('click', () => updateReportStatus(b.getAttribute('data-report-id'), b.getAttribute('data-status')));
+  });
+  document.querySelectorAll('.love-hero-bg').forEach((img) => {
+    img.addEventListener('error', () => {
+      if (!img.dataset.fallbackApplied) {
+        img.dataset.fallbackApplied = '1';
+        img.src = './secret-love-art.jpg';
+      }
+    });
   });
 }

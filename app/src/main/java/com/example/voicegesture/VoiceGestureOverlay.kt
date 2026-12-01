@@ -1,33 +1,27 @@
 package com.example.voicegesture
 
-import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PanTool
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,230 +34,150 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
 fun VoiceGestureOverlay(
   status: VoiceGestureStatus,
-  onAttachPreview: (PreviewView) -> Unit,
-  onTogglePause: () -> Unit,
-  onTurnOff: () -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  onTogglePause: (() -> Unit)? = null
 ) {
   if (!status.isEnabled) return
 
-  var showLiveToast by remember { mutableStateOf(false) }
-  LaunchedEffect(status.statusToastSeq) {
-    if (status.statusToastSeq > 0L && status.statusToast.isNotBlank()) {
-      showLiveToast = true
-      delay(2200L)
-      showLiveToast = false
+  var showActionPill by remember { mutableStateOf(false) }
+  LaunchedEffect(status.lastActionSeq) {
+    if (status.lastActionSeq > 0L && status.lastCommand.isNotBlank()) {
+      showActionPill = true
+      delay(1800L)
+      showActionPill = false
     }
   }
 
-  val hudBorderColor = when {
-    status.isPaused -> Color(0xFFF59E0B).copy(alpha = 0.6f)
-    status.isGestureDetected -> Color(0xFF22C55E)
+  val targetDotColor = when {
+    status.isPaused -> Color(0xFFF59E0B)
+    status.holdProgress > 0.05f -> Color(0xFFF472B6)
+    status.isCameraScanEnabled && status.hasCameraPermission -> Color(0xFF22C55E)
+    else -> Color(0xFF38BDF8)
+  }
+  val dotColor by animateColorAsState(targetDotColor, tween(180), label = "vg_dot_color")
+
+  val targetRingColor = when {
+    status.isPaused -> Color(0xFFF59E0B).copy(alpha = 0.65f)
+    status.holdProgress > 0.05f -> Color(0xFFF472B6)
+    status.isCameraScanEnabled && status.isGestureDetected -> Color(0xFF22C55E)
     status.isListening -> Color(0xFF38BDF8)
-    else -> Color.White.copy(alpha = 0.16f)
+    else -> Color.White.copy(alpha = 0.24f)
+  }
+  val ringColor by animateColorAsState(targetRingColor, tween(180), label = "vg_ring_color")
+
+  val animatedHold by animateFloatAsState(
+    targetValue = if (status.isPaused) 0f else status.holdProgress.coerceIn(0f, 1f),
+    animationSpec = tween(110),
+    label = "vg_hold_progress"
+  )
+  val animatedRms by animateFloatAsState(
+    targetValue = if (status.isListening && !status.isPaused) status.voiceRms.coerceIn(0f, 1f) else 0f,
+    animationSpec = tween(90),
+    label = "vg_voice_rms"
+  )
+
+  val description = when {
+    status.isPaused -> "Voice and gesture control paused. Tap to resume."
+    status.isCameraScanEnabled -> "Voice and gesture control active. Tap to pause."
+    else -> "Voice control active. Tap to pause."
   }
 
-  Column(
-    modifier = modifier.widthIn(max = 276.dp),
-    horizontalAlignment = Alignment.End,
-    verticalArrangement = Arrangement.spacedBy(6.dp)
+  val pillText = when {
+    status.isPaused -> "Paused"
+    animatedHold > 0.08f && status.gestureCue.isNotBlank() -> status.gestureCue
+    showActionPill && status.lastCommand.isNotBlank() -> {
+      if (status.statusToastKind == "gesture") "✋ ${status.lastCommand}" else "🎙️ ${status.lastCommand}"
+    }
+    else -> ""
+  }
+
+  val interactionSource = remember { MutableInteractionSource() }
+  Box(
+    modifier = modifier
+      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+      .then(
+        if (onTogglePause != null) {
+          Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onTogglePause
+          )
+        } else Modifier
+      )
+      .semantics { contentDescription = description }
+      .testTag("voice_gesture_hud"),
+    contentAlignment = Alignment.TopEnd
   ) {
     Surface(
-      shape = RoundedCornerShape(18.dp),
-      color = Color(0xEB0E1420),
-      contentColor = Color.White,
-      tonalElevation = 8.dp,
-      shadowElevation = 10.dp,
-      border = BorderStroke(if (status.isListening || status.isGestureDetected) 1.6.dp else 1.dp, hudBorderColor),
-      modifier = Modifier.testTag("voice_gesture_hud")
+      shape = RoundedCornerShape(999.dp),
+      color = Color(0xB80E1420),
+      border = BorderStroke(
+        width = if (status.isListening || status.isGestureDetected || animatedHold > 0.05f) 1.4.dp else 1.dp,
+        color = ringColor
+      ),
+      shadowElevation = 4.dp,
+      modifier = Modifier.animateContentSize(animationSpec = tween(180))
     ) {
       Row(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier = Modifier.padding(
+          horizontal = if (pillText.isNotEmpty()) 9.dp else 5.dp,
+          vertical = 5.dp
+        ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        Box(
-          modifier = Modifier
-            .size(width = 48.dp, height = 64.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF1A2233))
-            .then(
-              if (status.isGestureDetected) {
-                Modifier.border(1.5.dp, Color(0xFF22C55E), RoundedCornerShape(12.dp))
-              } else Modifier
-            ),
-          contentAlignment = Alignment.Center
-        ) {
-          if (status.hasCameraPermission && !status.isPaused) {
-            AndroidView(
-              factory = { ctx ->
-                PreviewView(ctx).apply {
-                  scaleType = PreviewView.ScaleType.FILL_CENTER
-                  implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                  onAttachPreview(this)
-                }
-              },
-              update = { view ->
-                onAttachPreview(view)
-              },
-              modifier = Modifier.matchParentSize()
-            )
-          } else {
-            Icon(
-              imageVector = Icons.Rounded.PanTool,
-              contentDescription = "Hand gesture camera preview paused",
-              tint = Color.White.copy(alpha = 0.7f),
-              modifier = Modifier.size(20.dp)
-            )
-          }
-          Box(
-            modifier = Modifier
-              .align(Alignment.TopStart)
-              .padding(4.dp)
-              .size(8.dp)
-              .clip(CircleShape)
-              .background(if (status.isPaused) Color(0xFFF59E0B) else Color(0xFF22C55E))
-          )
-        }
-
-        Column(
-          modifier = Modifier.weight(1f),
-          verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Mic,
-              contentDescription = null,
-              tint = if (status.isListening) Color(0xFF38BDF8) else Color(0xFF60A5FA),
-              modifier = Modifier.size(14.dp)
-            )
-            Text(
-              text = when {
-                status.isPaused -> "Hands-Free Paused"
-                status.isGestureDetected -> "Hand Detected"
-                status.isListening -> "Hearing Speech..."
-                else -> "Hands-Free Active"
-              },
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.Bold,
-              color = if (status.isGestureDetected) Color(0xFF86EFAC) else Color.White,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis
-            )
-          }
-          Text(
-            text = status.voiceState,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (status.isListening) Color(0xFF7DD3FC) else Color.White.copy(alpha = 0.85f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
-          Text(
-            text = status.gestureState,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (status.isGestureDetected) Color(0xFF86EFAC) else Color(0xFF93C5FD),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
-          if (status.lastCommand.isNotBlank()) {
-            Surface(
-              shape = RoundedCornerShape(6.dp),
-              color = Color(0xFF2563EB).copy(alpha = 0.35f)
-            ) {
-              Text(
-                text = status.lastCommand,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        Box(modifier = Modifier.size(14.dp), contentAlignment = Alignment.Center) {
+          Canvas(modifier = Modifier.size(14.dp)) {
+            if (animatedHold > 0.02f) {
+              drawArc(
+                color = Color(0xFFF472B6),
+                startAngle = -90f,
+                sweepAngle = 360f * animatedHold,
+                useCenter = false,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+              )
+            } else if (animatedRms > 0.05f) {
+              drawCircle(
+                color = Color(0xFF38BDF8).copy(alpha = 0.25f + 0.45f * animatedRms),
+                radius = (size.minDimension * 0.34f) + (size.minDimension * 0.16f * animatedRms)
               )
             }
           }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          IconButton(
-            onClick = onTogglePause,
-            modifier = Modifier
-              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-              .size(48.dp)
-              .testTag("vg_pause_button")
-          ) {
-            Icon(
-              imageVector = if (status.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-              contentDescription = if (status.isPaused) "Resume voice and gesture control" else "Pause voice and gesture control",
-              tint = Color.White,
-              modifier = Modifier.size(20.dp)
-            )
-          }
-          IconButton(
-            onClick = onTurnOff,
-            modifier = Modifier
-              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-              .size(48.dp)
-              .testTag("vg_off_button")
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = "Turn off voice and gesture control",
-              tint = Color(0xFFFCA5A5),
-              modifier = Modifier.size(20.dp)
-            )
-          }
-        }
-      }
-    }
-
-    AnimatedVisibility(
-      visible = showLiveToast && status.statusToast.isNotBlank(),
-      enter = fadeIn() + slideInVertically { -it / 2 },
-      exit = fadeOut() + slideOutVertically { -it / 2 }
-    ) {
-      val toastAccent = when (status.statusToastKind) {
-        "gesture" -> Color(0xFF22C55E)
-        "warn" -> Color(0xFFF43F5E)
-        else -> Color(0xFF38BDF8)
-      }
-      Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = Color(0xF00B1120),
-        border = BorderStroke(1.dp, toastAccent.copy(alpha = 0.7f)),
-        shadowElevation = 6.dp,
-        modifier = Modifier.testTag("vg_live_toast")
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
           Box(
             modifier = Modifier
               .size(7.dp)
               .clip(CircleShape)
-              .background(toastAccent)
+              .background(dotColor)
           )
+        }
+
+        AnimatedVisibility(
+          visible = pillText.isNotEmpty(),
+          enter = fadeIn(tween(150)) + expandHorizontally(tween(150)),
+          exit = fadeOut(tween(150)) + shrinkHorizontally(tween(150))
+        ) {
           Text(
-            text = status.statusToast,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
+            text = pillText,
+            color = Color(0xFFF8FAFC),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(end = 2.dp)
           )
         }
       }

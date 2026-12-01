@@ -37,9 +37,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.example.voicegesture.VoiceGestureScrollEffect
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -193,7 +195,12 @@ fun GroupsScreen(
         onAction = { showCreateDialog = true }
       )
     } else {
-      LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      val listState = rememberLazyListState()
+      VoiceGestureScrollEffect(
+        listState = listState,
+        onSelectTopItem = { shown.firstOrNull()?.let { onOpenGroup(it.id) } }
+      )
+      LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(shown, key = { it.id }) { group ->
           val isMember = currentUserId in group.memberUids
           val isCreator = currentUserId == group.creatorId

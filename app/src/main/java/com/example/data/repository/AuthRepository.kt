@@ -86,7 +86,11 @@ class AuthRepository(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.d(TAG, "Silent auto sign-in unavailable: ${e.message}")
+      if (e.isCancellationThrowable()) {
+        Log.d(TAG, "Silent auto sign-in cancelled: ${e.message}")
+      } else {
+        Log.d(TAG, "Silent auto sign-in unavailable: ${e.message}")
+      }
       false
     }
   }
@@ -113,10 +117,16 @@ class AuthRepository(
       Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
       AuthSignInResult.Cancelled
     } catch (e: CancellationException) {
+      Log.d(TAG, "Google Sign-In coroutine cancelled: ${e.message}")
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "Google Sign-In failed", e)
-      AuthSignInResult.Error(e.localizedMessage ?: "Google Sign-In failed")
+      if (e.isCancellationThrowable()) {
+        Log.d(TAG, "Google Sign-In cancelled cleanly: ${e.message}")
+        AuthSignInResult.Cancelled
+      } else {
+        Log.e(TAG, "Google Sign-In failed", e)
+        AuthSignInResult.Error(e.localizedMessage ?: "Google Sign-In failed")
+      }
     }
   }
 
@@ -186,10 +196,16 @@ class AuthRepository(
       Log.w(TAG, "Re-authentication cancelled: ${e.message}")
       AuthSignInResult.Cancelled
     } catch (e: CancellationException) {
+      Log.d(TAG, "Google re-authentication coroutine cancelled: ${e.message}")
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "Google re-authentication failed", e)
-      AuthSignInResult.Error(e.localizedMessage ?: "Re-authentication failed")
+      if (e.isCancellationThrowable()) {
+        Log.d(TAG, "Google re-authentication cancelled cleanly: ${e.message}")
+        AuthSignInResult.Cancelled
+      } else {
+        Log.e(TAG, "Google re-authentication failed", e)
+        AuthSignInResult.Error(e.localizedMessage ?: "Re-authentication failed")
+      }
     }
   }
 
@@ -364,6 +380,7 @@ class AuthRepository(
               "about" to "Founder & Owner of HELLO Social Network.",
               "contactEmail" to safeEmail,
               "showContactEmail" to false,
+              "showFounderSignature" to true,
               "contactInfo" to "Verified platform owner account.",
               "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -567,6 +584,24 @@ class AuthRepository(
   }.onFailure { e ->
     if (e is CancellationException) throw e
     handleFirestoreError(e, OperationType.DELETE, "users/${auth.currentUser?.uid}")
+  }
+
+  private fun Throwable.isCancellationThrowable(): Boolean {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < 8) {
+      if (
+        current is CancellationException ||
+        current is java.util.concurrent.CancellationException ||
+        current is GetCredentialCancellationException ||
+        current.javaClass.name.endsWith("CancellationException")
+      ) {
+        return true
+      }
+      current = current.cause
+      depth++
+    }
+    return false
   }
 
   companion object {

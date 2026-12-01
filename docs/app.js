@@ -37,6 +37,8 @@ import {
   stopFeatureSubListeners,
   setTypingState,
   openStoryWithTracking,
+  getVisibleStoriesForViewer,
+  clearStoryViewerTimer,
   renderSosTab,
   renderSecretLoveFull,
   renderSettingsTab,
@@ -44,15 +46,31 @@ import {
   renderOwnerDashboardTab,
   renderFeatureModals,
   bindFeatureEvents
-} from './features.js';
+} from './features.js?v=28';
 import {
   createVoiceGestureController,
   isVoiceGestureStoredEnabled,
-  setVoiceGestureStoredEnabled
-} from './voiceGesture.js';
+  setVoiceGestureStoredEnabled,
+  isGestureCameraStoredEnabled,
+  setGestureCameraStoredEnabled
+} from './voiceGesture.js?v=28';
+import {
+  createCallerVoiceController,
+  isCallerVoiceStoredEnabled,
+  setCallerVoiceStoredEnabled,
+  getCallerVoiceStoredMode,
+  setCallerVoiceStoredMode
+} from './callerVoice.js?v=28';
 
-const WEBSITE_URL = 'https://aritmahmud7124.github.io/Hello-1/';
-const APK_URL = 'https://github.com/AritMahmud7124/Hello-1/releases/download/v1.8.7/hello-social-v1.8.7.apk';
+const IS_GITHUB_IO = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+const DETECTED_REPO = IS_GITHUB_IO ? (window.location.pathname.split('/').filter(Boolean)[0] || 'Hello') : 'Hello';
+const REPO_NAME = (DETECTED_REPO === 'Hello' || DETECTED_REPO === 'Hello-1') ? DETECTED_REPO : 'Hello';
+const WEBSITE_URL = IS_GITHUB_IO ? new URL('./', window.location.href).href : `https://aritmahmud7124.github.io/${REPO_NAME}/`;
+const APK_URL = `https://github.com/AritMahmud7124/${REPO_NAME}/releases/download/v1.8.8/hello-social-v1.8.8.apk`;
+const RELEASES_LATEST_URL = `https://github.com/AritMahmud7124/${REPO_NAME}/releases/latest`;
+const RELEASES_URL = `https://github.com/AritMahmud7124/${REPO_NAME}/releases`;
+const APP_VERSION = '1.8.8';
+const WEB_VERSION = '28';
 const AUTH_SETTINGS_URL = 'https://console.firebase.google.com/project/gen-lang-client-0583025546/authentication/settings';
 const FIRESTORE_DB_ID = 'ai-studio-android-hello-982e615a-60df-4ad0-a009-d7f68361be02';
 
@@ -109,7 +127,15 @@ const SVG_PATHS = {
   logout: '<path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>',
   flag: '<path d="M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6h-5.6z"/>',
   event: '<path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zm0-12H5V6h14v2z"/>',
-  reply: '<path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/>'
+  reply: '<path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/>',
+  lock: '<path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>',
+  pause: '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>',
+  play: '<path d="M8 5v14l11-7z"/>',
+  chevronLeft: '<path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/>',
+  chevronRight: '<path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/>',
+  music: '<path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>',
+  globe: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>',
+  group: '<path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>'
 };
 
 function iconSvg(name, size = 19, cls = '') {
@@ -169,11 +195,15 @@ const state = {
   postMediaFile: null,
   postMediaPreview: '',
   storyDraftCaption: '',
-  storyBgHex: '#1E1B4B',
+  storyDraftMusicTitle: '',
+  storyDraftMusicArtist: '',
+  storyDraftYoutube: '',
+  storyBgHex: '#1E1B4B,#4338CA',
   storyMediaFile: null,
   storyMediaPreview: '',
   reelDraftCaption: '',
   reelDraftCategory: 'Trending',
+  reelDraftYoutube: '',
   reelCoverHex: '#1E1B4B',
   reelMediaFile: null,
   reelMediaPreview: '',
@@ -202,6 +232,9 @@ const state = {
   recordingSec: 0,
   mobileShowChat: false,
   activeStory: null,
+  storyViewerPaused: false,
+  storyViewerProgress: 0,
+  storyInputFocused: false,
   lightboxUri: '',
   profileViewUid: null,
   showCreateStoryModal: false,
@@ -212,6 +245,7 @@ const state = {
   showCreateEventModal: false,
   showNewGroupChatModal: false,
   showGetAppModal: false,
+  hideUpdateBanner: localStorage.getItem('hello_hide_v188_banner_v26') === '1',
   isUploading: false,
   uploadLabel: '',
   statusBanner: '',
@@ -279,7 +313,11 @@ const state = {
   pageCoverFile: null,
   pageCoverPreview: '',
   showEditProfileModal: false,
-  vgEnabled: isVoiceGestureStoredEnabled()
+  ignoredCallIds: new Set(),
+  vgEnabled: isVoiceGestureStoredEnabled(),
+  vgCameraEnabled: isGestureCameraStoredEnabled(),
+  callerVoiceEnabled: isCallerVoiceStoredEnabled(),
+  callerVoiceMode: getCallerVoiceStoredMode()
 };
 
 if (state.theme === 'light') document.documentElement.classList.add('light');
@@ -292,9 +330,67 @@ if ('serviceWorker' in navigator) {
       window.location.reload();
     }
   });
-  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+  navigator.serviceWorker.register('./sw.js?v=28', { updateViaCache: 'none' }).then((reg) => {
+    if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+    reg.addEventListener('updatefound', () => {
+      const sw = reg.installing;
+      if (!sw) return;
+      sw.addEventListener('statechange', () => {
+        if (sw.state === 'installed' && navigator.serviceWorker.controller) {
+          sw.postMessage({ type: 'SKIP_WAITING' });
+        }
+      });
+    });
     reg.update().catch(() => {});
   }).catch(() => {});
+}
+
+async function forceRefreshWebsiteApp() {
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+  } catch (_) {}
+  window.location.reload();
+}
+
+function extractYoutubeId(raw) {
+  const txt = (raw || '').trim();
+  if (!txt) return '';
+  if (/^[a-zA-Z0-9_-]{11}$/.test(txt)) return txt;
+  const m = txt.match(/(?:youtube\.com\/(?:shorts\/|watch\?v=|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  return m ? m[1] : '';
+}
+
+function storyBgStyle(rawHex) {
+  const parts = String(rawHex || '#1E1B4B')
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => /^#[0-9A-Fa-f]{6}$/.test(p));
+  if (parts.length >= 2) return `linear-gradient(135deg, ${parts.join(', ')})`;
+  if (parts.length === 1) return parts[0];
+  return 'linear-gradient(135deg, #1E1B4B, #4338CA)';
+}
+
+function photoFilterClass(overlaySpec) {
+  if (!overlaySpec) return '';
+  try {
+    const parsed = JSON.parse(overlaySpec);
+    const f = String(parsed?.photoFilter || '').toLowerCase();
+    if (f.includes('warm')) return 'filter-warm';
+    if (f.includes('cool')) return 'filter-cool';
+    if (f.includes('mono') || f.includes('bw') || f.includes('noir')) return 'filter-mono';
+    if (f.includes('vivid')) return 'filter-vivid';
+    if (f.includes('fade')) return 'filter-fade';
+    if (f.includes('sepia')) return 'filter-sepia';
+    if (f.includes('dramatic')) return 'filter-dramatic';
+  } catch (_) {}
+  return '';
 }
 
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -619,35 +715,110 @@ function mergeGroups() {
   state.groups = [...map.values()].sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
 }
 
-// Web Audio subtle ringtone for incoming call
+// Web Audio subtle ringtone + optional natural Caller Voice Announcement
 let ringTimer = null;
-function updateRingtone(ringing) {
-  if (ringing && !ringTimer) {
-    const playTone = () => {
-      try {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) return;
-        const ctx = new Ctx();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(523.25, ctx.currentTime);
-        osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.16);
-        gain.gain.setValueAtTime(0.08, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.52);
-        setTimeout(() => ctx.close().catch(() => {}), 700);
-      } catch (_) {}
-    };
-    playTone();
-    ringTimer = setInterval(playTone, 2400);
-  } else if (!ringing && ringTimer) {
+let missedCallTimer = null;
+let callerVoiceDucked = false;
+let pausedByCall = false;
+const callerVoiceCtrl = createCallerVoiceController({
+  onDuckChange(speaking) {
+    callerVoiceDucked = Boolean(speaking);
+  }
+});
+
+function getVisibleActiveCalls() {
+  const uid = state.user?.uid;
+  if (!uid) return [];
+  return state.activeCalls.filter(
+    (c) => !(c.status === 'ringing' && c.callerId !== uid && state.ignoredCallIds.has(c.id))
+  );
+}
+
+function getCurrentIncomingRingingCall() {
+  const uid = state.user?.uid;
+  if (!uid) return null;
+  return (
+    getVisibleActiveCalls().find(
+      (c) => c.status === 'ringing' && c.callerId !== uid && !(c.acceptedUids || []).includes(uid)
+    ) || null
+  );
+}
+
+function stopIncomingCallAudio() {
+  if (ringTimer) {
     clearInterval(ringTimer);
     ringTimer = null;
   }
+  if (missedCallTimer) {
+    clearTimeout(missedCallTimer);
+    missedCallTimer = null;
+  }
+  callerVoiceCtrl.stop();
+  callerVoiceDucked = false;
+}
+
+function updateRingtone(ringing, incomingCall = null) {
+  if (ringing && incomingCall) {
+    if (!ringTimer) {
+      const playTone = () => {
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          const audioCtx = new Ctx();
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          const baseGain = state.callerVoiceEnabled
+            ? (callerVoiceDucked ? 0.005 : 0.018)
+            : 0.08;
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(523.25, audioCtx.currentTime);
+          osc.frequency.setValueAtTime(659.25, audioCtx.currentTime + 0.16);
+          gain.gain.setValueAtTime(baseGain, audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + 0.52);
+          setTimeout(() => audioCtx.close().catch(() => {}), 700);
+        } catch (_) {}
+      };
+      playTone();
+      ringTimer = setInterval(playTone, 2400);
+    }
+
+    if (state.callerVoiceEnabled) {
+      const callerLabel = resolveAuthor(incomingCall.callerId, incomingCall.callerName).name || incomingCall.callerName || 'Someone';
+      callerVoiceCtrl.start({
+        callId: incomingCall.id,
+        callerName: callerLabel,
+        callType: incomingCall.callType,
+        mode: state.callerVoiceMode
+      });
+    } else {
+      callerVoiceCtrl.stop();
+    }
+
+    if (!missedCallTimer) {
+      const elapsed = Math.max(0, Date.now() - (incomingCall.startedAtMs || Date.now()));
+      const remaining = Math.max(0, 45000 - elapsed);
+      missedCallTimer = setTimeout(() => {
+        const currentIncoming = getVisibleActiveCalls().find((c) => c.id === incomingCall.id && c.status === 'ringing');
+        stopIncomingCallAudio();
+        if (currentIncoming) {
+          updateCallStatus(currentIncoming, 'missed');
+        }
+      }, remaining);
+    }
+  } else {
+    stopIncomingCallAudio();
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    stopIncomingCallAudio();
+    cancelVoiceRecording();
+  });
 }
 
 function isStandaloneApp() {
@@ -789,10 +960,17 @@ function clearAdminSubs() {
 function clearSubs() {
   unsubs.forEach((u) => { try { u(); } catch (_) {} });
   unsubs = [];
+  if (msgUnsub) {
+    try { msgUnsub(); } catch (_) {}
+    msgUnsub = null;
+  }
   clearSosSubs();
   clearAdminSubs();
   stopFeatureSubListeners();
-  updateRingtone(false);
+  stopIncomingCallAudio();
+  cancelVoiceRecording();
+  state.ignoredCallIds.clear();
+  pausedByCall = false;
 }
 
 function logSubErr(label) {
@@ -888,7 +1066,24 @@ function startListeners(uid) {
   }, logSubErr('private_user')));
 
   unsubs.push(onSnapshot(doc(db, 'app_config', 'owner'), (snap) => {
-    state.ownerConfig = snap.exists() ? snap.data() : null;
+    const oc = snap.exists() ? snap.data() : null;
+    state.ownerConfig = oc;
+    if (oc) {
+      try {
+        localStorage.setItem('hello_public_owner_card', JSON.stringify({
+          ownerName: oc.ownerName || 'HELLO Founder',
+          ownerHandle: oc.ownerHandle || '@hello_owner',
+          showOwnerHandle: oc.showOwnerHandle !== false,
+          ownerAvatar: typeof oc.ownerAvatar === 'string' && oc.ownerAvatar.startsWith('https://') ? oc.ownerAvatar : '',
+          about: oc.about || '',
+          showFounderSignature: oc.showFounderSignature !== false,
+          showContactEmail: Boolean(oc.showContactEmail),
+          contactEmail: oc.showContactEmail ? (oc.contactEmail || '') : '',
+          contactInfo: oc.contactInfo || '',
+          secretLoveCoverUrl: typeof oc.secretLoveCoverUrl === 'string' && oc.secretLoveCoverUrl.startsWith('https://') ? oc.secretLoveCoverUrl : ''
+        }));
+      } catch (_) {}
+    }
     refreshGovernanceListeners(uid);
     render();
   }, logSubErr('owner_config')));
@@ -973,13 +1168,47 @@ function startListeners(uid) {
   }, logSubErr('conversations')));
 
   unsubs.push(onSnapshot(query(collection(db, 'calls'), where('participantUids', 'array-contains', uid)), (snap) => {
-    const now = Date.now();
-    state.activeCalls = snap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .filter((c) => (c.status === 'ringing' || c.status === 'active') && (now - (c.startedAtMs || now)) < 180000);
-    const hasIncoming = state.activeCalls.some((c) => c.status === 'ringing' && c.callerId !== uid);
-    updateRingtone(hasIncoming);
-    render();
+    try {
+      const now = Date.now();
+      state.activeCalls = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((c) => (c.status === 'ringing' || c.status === 'active') && (now - (c.startedAtMs || now)) < 180000);
+
+      const liveRingingIds = new Set(state.activeCalls.filter((c) => c.status === 'ringing').map((c) => c.id));
+      for (const id of Array.from(state.ignoredCallIds)) {
+        if (!liveRingingIds.has(id)) state.ignoredCallIds.delete(id);
+      }
+
+      const visibleCalls = getVisibleActiveCalls();
+      const incomingCall = getCurrentIncomingRingingCall();
+      const hasConnectedOrOutgoing = visibleCalls.some(
+        (c) => c.status === 'active' || c.callerId === uid || (c.acceptedUids || []).includes(uid)
+      );
+
+      updateRingtone(Boolean(incomingCall), incomingCall);
+      vgController.setIncomingCallActive(Boolean(incomingCall));
+      if (vgController.isEnabled()) {
+        if (hasConnectedOrOutgoing) {
+          pausedByCall = true;
+          vgController.setCallListeningOnly(false);
+          vgController.setPaused(true, { silent: true });
+        } else if (incomingCall) {
+          pausedByCall = false;
+          vgController.setCallListeningOnly(true);
+        } else {
+          vgController.setCallListeningOnly(false);
+          if (pausedByCall) {
+            pausedByCall = false;
+            vgController.setPaused(false, { silent: true });
+          }
+        }
+      } else {
+        pausedByCall = false;
+      }
+      render();
+    } catch (err) {
+      console.warn('Listener [calls] parse error:', err);
+    }
   }, logSubErr('calls')));
 
   unsubs.push(onSnapshot(query(collection(db, 'friendships'), where('participantUids', 'array-contains', uid)), (snap) => {
@@ -1318,34 +1547,71 @@ async function updateCallStatus(call, nextStatus) {
 }
 
 let mediaRecorder = null;
+let mediaRecorderStream = null;
 let recChunks = [];
 let recTimer = null;
+
+function cancelVoiceRecording() {
+  clearInterval(recTimer);
+  recTimer = null;
+  state.isRecordingVoice = false;
+  state.recordingSec = 0;
+  recChunks = [];
+  if (mediaRecorder) {
+    try {
+      mediaRecorder.ondataavailable = null;
+      mediaRecorder.onstop = null;
+      if (mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+    } catch (_) {}
+    mediaRecorder = null;
+  }
+  if (mediaRecorderStream) {
+    try {
+      mediaRecorderStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+    } catch (_) {}
+    mediaRecorderStream = null;
+  }
+}
 
 async function toggleVoiceRecord(conv) {
   if (!conv || !state.user) return;
   if (state.isRecordingVoice && mediaRecorder) {
-    mediaRecorder.stop();
+    try { mediaRecorder.stop(); } catch (_) { cancelVoiceRecording(); render(); }
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof window.MediaRecorder === 'undefined') {
+    showBanner('Voice recording is not supported in this browser.', true);
     return;
   }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaRecorderStream = stream;
     recChunks = [];
-    const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-    mediaRecorder = new MediaRecorder(stream, { mimeType: mime });
+    const mime = window.MediaRecorder.isTypeSupported?.('audio/webm')
+      ? 'audio/webm'
+      : (window.MediaRecorder.isTypeSupported?.('audio/mp4') ? 'audio/mp4' : '');
+    mediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
     state.isRecordingVoice = true;
     state.recordingSec = 0;
+    clearInterval(recTimer);
     recTimer = setInterval(() => { state.recordingSec += 1; render(); }, 1000);
-    mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) recChunks.push(e.data); };
+    mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
     mediaRecorder.onstop = async () => {
       clearInterval(recTimer);
+      recTimer = null;
       state.isRecordingVoice = false;
       state.recordingSec = 0;
-      stream.getTracks().forEach((t) => t.stop());
-      const blob = new Blob(recChunks, { type: mime });
+      const chunksCopy = recChunks.slice();
+      recChunks = [];
+      try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); } catch (_) {}
+      mediaRecorderStream = null;
+      mediaRecorder = null;
+      const outType = mime || 'audio/webm';
+      const blob = new Blob(chunksCopy, { type: outType });
       if (blob.size > 0) {
         try {
-          const file = new File([blob], `voice-${Date.now()}.webm`, { type: mime });
-          const uri = await uploadMediaBlob(file, mime, 'Sending voice note...');
+          const file = new File([blob], `voice-${Date.now()}.webm`, { type: outType });
+          const uri = await uploadMediaBlob(file, outType, 'Sending voice note...');
           await sendChatMessage(conv.id, conv.participantUids || [], '', uri, 'audio', file.name);
         } catch (err) {
           showBanner(err?.message || 'Voice note upload failed.', true);
@@ -1356,28 +1622,33 @@ async function toggleVoiceRecord(conv) {
     mediaRecorder.start();
     render();
   } catch (_) {
-    state.isRecordingVoice = false;
+    cancelVoiceRecording();
     showBanner('Microphone permission is required to record voice notes.', true);
+    render();
   }
 }
 
 async function toggleFollow(targetUser) {
-  if (!state.user) return;
+  if (!state.user || !targetUser) return;
   const uid = state.user.uid;
   const targetId = targetUser.userId || targetUser.id;
   if (!isValidId(targetId)) return;
-  const followId = `${uid}_${targetId}`;
-  const ref = doc(db, 'follows', followId);
-  const snap = await getDoc(ref);
-  if (snap.exists()) {
-    await deleteDoc(ref);
-  } else {
-    await setDoc(ref, {
-      followerUid: uid,
-      targetUid: targetId,
-      targetName: (targetUser.displayName || 'Member').slice(0, 80),
-      createdAt: serverTimestamp()
-    });
+  try {
+    const followId = `${uid}_${targetId}`;
+    const ref = doc(db, 'follows', followId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await deleteDoc(ref);
+    } else {
+      await setDoc(ref, {
+        followerUid: uid,
+        targetUid: targetId,
+        targetName: (targetUser.displayName || 'Member').slice(0, 80),
+        createdAt: serverTimestamp()
+      });
+    }
+  } catch (err) {
+    showBanner(err?.message || 'Could not update follow status.', true);
   }
 }
 
@@ -1431,7 +1702,29 @@ function renderBrandTile(size = 34) {
   return `<span class="brand-tile" style="width:${size}px;height:${size}px;border-radius:${Math.round(size * 0.28)}px"><img src="./hello-logo.png" alt="HELLO"/></span>`;
 }
 
+function getPublicOwnerDefaults() {
+  let cached = null;
+  try {
+    cached = JSON.parse(localStorage.getItem('hello_public_owner_card') || 'null');
+  } catch (_) {}
+  return {
+    ownerName: cached?.ownerName || 'Arit Mahmud · HELLO Founder',
+    ownerHandle: cached?.ownerHandle || '@hello_owner',
+    showOwnerHandle: cached?.showOwnerHandle !== false,
+    ownerAvatar: safeUrl(cached?.ownerAvatar || '', false),
+    about: cached?.about || 'Founder & Lead Architect of HELLO Social Network — Messenger, Stories, Reels, Secret Love Vault, Emergency SOS & Pro Voice/Gesture Control.',
+    showFounderSignature: cached?.showFounderSignature !== false,
+    showContactEmail: Boolean(cached?.showContactEmail),
+    contactEmail: cached?.showContactEmail ? (cached?.contactEmail || '') : '',
+    contactInfo: cached?.contactInfo || 'Official governance & verified updates via HELLO Web and Android app.',
+    secretLoveCoverUrl: safeUrl(cached?.secretLoveCoverUrl || '', false)
+  };
+}
+
 function renderLanding() {
+  const pubOwner = getPublicOwnerDefaults();
+  const ownerPicSrc = pubOwner.ownerAvatar || './hello-logo.png';
+  const spaceCoverSrc = pubOwner.secretLoveCoverUrl || './secret-love-art.jpg';
   return `
     <header class="topbar">
       <div class="brand-btn" style="cursor:default;">
@@ -1440,32 +1733,38 @@ function renderLanding() {
       </div>
       <div class="top-actions">
         <button class="icon-btn" id="themeToggleBtn" title="Toggle Theme">${iconSvg(state.theme === 'dark' ? 'sun' : 'moon', 18)}</button>
-        <button class="btn btn-secondary open-get-app-btn" id="installLaptopBtnTop">${iconSvg('laptop', 17)}<span>Website &amp; Laptop App</span></button>
-        <a class="btn btn-primary" href="${APK_URL}" target="_blank" rel="noopener noreferrer">${iconSvg('phone', 17)}<span>Android APK</span></a>
+        <button class="btn btn-secondary open-get-app-btn" id="installLaptopBtnTop">${iconSvg('laptop', 17)}<span>Downloads &amp; Web v${WEB_VERSION}</span></button>
+        <a class="btn btn-primary apk-download-link" href="${APK_URL}" download="hello-social-v${APP_VERSION}.apk" rel="noopener noreferrer">${iconSvg('phone', 17)}<span>APK v${APP_VERSION}</span></a>
       </div>
     </header>
     <main class="auth-page">
       <div class="auth-shell">
         <section style="display:flex;flex-direction:column;gap:14px;">
-          <div class="security-pill">${iconSvg('shield', 15)}<span>Verified Firebase Auth & Encrypted Cloud Sync</span></div>
+          <div class="security-pill">${iconSvg('shield', 15)}<span>Latest Release: Web v${WEB_VERSION} &amp; Android v${APP_VERSION}</span></div>
           <h1 class="auth-headline">HELLO on Phone, Website &amp; Laptop.</h1>
           <p class="auth-desc">
-            Use HELLO directly on this official website, install it as a native Desktop / Laptop App on Windows, Mac &amp; Linux, or download the Android APK — everything stays synced in real time.
+            Use HELLO directly on this official website (Web v${WEB_VERSION}), install it as a Desktop / Laptop App on Windows, Mac &amp; Linux, or download the new Android APK v${APP_VERSION} — everything stays synced in real time.
           </p>
           <div class="feature-list">
             <div class="feature-chip">${iconSvg('chat', 18)}<span>Live Messenger & Calls</span></div>
             <div class="feature-chip">${iconSvg('reels', 18)}<span>Stories, Posts & Reels</span></div>
-            <div class="feature-chip">${iconSvg('heart', 18)}<span>Secret Love Inbox</span></div>
+            <div class="feature-chip">${iconSvg('heart', 18)}<span>Secret Love & Vault</span></div>
+            <div class="feature-chip">${iconSvg('shield', 18)}<span>Emergency SOS Circles</span></div>
+            <div class="feature-chip">${iconSvg('mic', 18)}<span>Pro Voice & Gestures</span></div>
             <div class="feature-chip">${iconSvg('shop', 18)}<span>Marketplace & Groups</span></div>
           </div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;">
-            <button class="btn btn-violet open-get-app-btn" id="installLaptopBtnHero">${iconSvg('laptop', 17)}<span>Install on Desktop / Laptop</span></button>
+            <a class="btn btn-primary apk-download-link" href="${APK_URL}" download="hello-social-v${APP_VERSION}.apk" rel="noopener noreferrer">${iconSvg('phone', 17)}<span>Download New APK (v${APP_VERSION})</span></a>
+            <button class="btn btn-violet open-get-app-btn" id="installLaptopBtnHero">${iconSvg('laptop', 17)}<span>All Downloads &amp; Laptop App</span></button>
+            <button class="btn btn-secondary force-refresh-web-btn" type="button">${iconSvg('check', 16)}<span>Update Web (v${WEB_VERSION})</span></button>
             <button class="btn btn-secondary copy-website-url-btn" type="button">${iconSvg('share', 16)}<span>Copy Website Link</span></button>
-            <a class="btn btn-secondary" href="${APK_URL}" target="_blank" rel="noopener noreferrer">${iconSvg('phone', 17)}<span>Download Android APK (v1.8.7)</span></a>
           </div>
         </section>
 
-        <section class="card" style="padding:26px;display:flex;flex-direction:column;gap:14px;">
+        <section class="card" style="padding:22px;display:flex;flex-direction:column;gap:14px;">
+          <div class="auth-hero-art">
+            <img src="./auth-hero.jpg" alt="HELLO social network preview artwork" />
+          </div>
           <div style="display:flex;align-items:center;gap:12px;">
             ${renderBrandTile(48)}
             <div>
@@ -1493,6 +1792,59 @@ function renderLanding() {
           </div>
         </section>
       </div>
+
+      <section class="open-owner-showcase" aria-label="Founder Info, Picture and Owner Space">
+        <article class="card" style="padding:20px;display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="badge">👑 Platform Owner Info</span>
+            <span class="badge" style="color:var(--emerald);">Verified Founder</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;">
+            <div style="position:relative;flex-shrink:0;">
+              <img src="${esc(ownerPicSrc)}" alt="${esc(pubOwner.ownerName)}" style="width:72px;height:72px;border-radius:999px;object-fit:cover;border:2px solid var(--primary);background:var(--elevated);display:block;" />
+            </div>
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:18px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span>${esc(pubOwner.ownerName)}</span>
+                <span class="verified-badge">${iconSvg('verified', 16)}</span>
+              </div>
+              ${pubOwner.showOwnerHandle && pubOwner.ownerHandle ? `<div class="muted" style="font-size:13px;">${esc(pubOwner.ownerHandle)}</div>` : ''}
+              <div class="muted" style="font-size:12px;margin-top:2px;">Official HELLO Owner &amp; Creator</div>
+            </div>
+          </div>
+          <div style="font-size:13.5px;line-height:1.55;">${esc(pubOwner.about)}</div>
+          ${pubOwner.showContactEmail && pubOwner.contactEmail ? `<div class="muted" style="font-size:12.5px;">Official Email: <strong>${esc(pubOwner.contactEmail)}</strong></div>` : ''}
+          ${pubOwner.contactInfo ? `<div class="muted" style="font-size:12px;">${esc(pubOwner.contactInfo)}</div>` : ''}
+          ${pubOwner.showFounderSignature ? `
+            <div class="founder-signature-block">
+              <img src="./founder-signature.png?v=20" alt="Verified founder handwritten signature" class="founder-signature-img" draggable="false" />
+              <div class="founder-signature-meta">${iconSvg('lock', 12)}<span>Founder Signature · Verified &amp; Locked</span></div>
+            </div>
+          ` : ''}
+        </article>
+
+        <article class="card" style="padding:20px;display:flex;flex-direction:column;gap:12px;">
+          <div class="love-hero" style="padding:18px;">
+            <img class="love-hero-bg" src="${esc(spaceCoverSrc)}" alt="HELLO Owner Space artwork" />
+            <div class="love-hero-scrim"></div>
+            <div class="love-hero-content" style="display:flex;flex-direction:column;gap:6px;">
+              <span class="badge" style="width:fit-content;background:rgba(255,255,255,0.16);color:#fff;">✨ Owner Space (iSpace)</span>
+              <div style="font-size:18px;font-weight:800;">HELLO Official Space &amp; APK v${APP_VERSION}</div>
+              <div style="font-size:12.5px;opacity:0.92;line-height:1.45;">
+                Explore Secret Love Vault, Emergency SOS Circles, Live Feed, Pro Voice &amp; Gesture Control, and Owner Command Center.
+              </div>
+            </div>
+          </div>
+          <div style="padding:8px 10px;border-radius:10px;background:var(--elevated);font-size:12px;word-break:break-all;border:1px solid var(--border);">
+            <strong>Direct Android APK (v${APP_VERSION}):</strong><br/>${esc(APK_URL)}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;">
+            <button class="btn btn-primary" id="enterOwnerSpaceBtn" type="button">${iconSvg('verified', 16)}<span>Enter Owner Space</span></button>
+            <a class="btn btn-violet apk-download-link" href="${APK_URL}" download="hello-social-v${APP_VERSION}.apk" rel="noopener noreferrer">${iconSvg('phone', 16)}<span>Download APK v${APP_VERSION}</span></a>
+            <button class="btn btn-secondary copy-apk-url-btn" type="button">${iconSvg('share', 15)}<span>Copy APK Link</span></button>
+          </div>
+        </article>
+      </section>
     </main>
     ${renderModals()}
   `;
@@ -1506,42 +1858,49 @@ function renderStoriesStrip() {
   let filtered = state.stories;
   if (state.storyFilter === 'mine') filtered = filtered.filter((s) => s.authorId === uid);
   else if (state.storyFilter === 'friends') filtered = filtered.filter((s) => friendSet.has(s.authorId));
+  else if (state.storyFilter === 'photos') filtered = filtered.filter((s) => s.mediaType === 'image' && Boolean(s.mediaUri));
+  else if (state.storyFilter === 'videos') filtered = filtered.filter((s) => (s.mediaType === 'video' && Boolean(s.mediaUri)) || Boolean(s.youtubeVideoId));
   else if (state.storyFilter === 'highlights') filtered = filtered.filter((s) => Boolean(s.isSavedHighlight));
 
   return `
-    <div class="card" style="padding:14px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+    <div class="card" style="padding:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="font-weight:700;font-size:15px;">Stories</span>
+          <span style="font-weight:700;font-size:14.5px;">Stories</span>
           <div class="chip-row">
-            ${[['all', 'All'], ['mine', 'My Stories'], ['friends', 'Friends'], ['highlights', 'Highlights']].map(([k, lbl]) => `
-              <button class="filter-chip ${state.storyFilter === k ? 'active' : ''}" data-story-filter="${k}" style="padding:3px 10px;font-size:11.5px;">${lbl}</button>
+            ${[['all', 'All'], ['mine', 'My Stories'], ['friends', 'Friends'], ['photos', 'Photos'], ['videos', 'Videos'], ['highlights', 'Highlights']].map(([k, lbl]) => `
+              <button class="filter-chip ${state.storyFilter === k ? 'active' : ''}" data-story-filter="${k}" style="padding:2px 9px;font-size:11px;">${lbl}</button>
             `).join('')}
           </div>
         </div>
-        <button class="btn btn-secondary" id="openCreateStoryBtn" style="padding:5px 12px;min-height:30px;font-size:12px;">${iconSvg('plus', 15)}<span>Add Story</span></button>
+        <button class="btn btn-secondary" id="openCreateStoryBtn" style="padding:4px 10px;min-height:28px;font-size:11.5px;">${iconSvg('plus', 14)}<span>Add Story</span></button>
       </div>
       <div class="stories-row">
         <button class="story-card story-card-create" id="createStoryCardBtn">
           <div class="story-create-top">
             ${myPhoto ? `<img referrerpolicy="no-referrer" src="${esc(myPhoto)}" alt="Your story" />` : `<div style="width:100%;height:100%;background:linear-gradient(135deg,#1E1B4B,#7C3AED);"></div>`}
           </div>
-          <div class="story-create-plus">${iconSvg('plus', 16)}</div>
-          <div class="story-create-label">Create Story</div>
+          <div class="story-create-plus">${iconSvg('plus', 15)}</div>
+          <div class="story-create-label">Create story</div>
         </button>
         ${filtered.map((s) => {
           const author = resolveAuthor(s.authorId, s.authorName, s.authorAvatar);
           const bgSrc = mediaSrc(s.mediaUri);
+          const ytThumb = (!bgSrc && s.youtubeVideoId) ? `https://i.ytimg.com/vi/${encodeURIComponent(s.youtubeVideoId)}/hqdefault.jpg` : '';
           const isCloud = typeof s.mediaUri === 'string' && s.mediaUri.startsWith('firestore://media/');
-          const hex = /^#[0-9A-Fa-f]{6}$/.test(s.backgroundHex || '') ? s.backgroundHex : '#1E1B4B';
+          const bgStyle = storyBgStyle(s.backgroundHex);
+          const thumbSrc = bgSrc || ytThumb;
           return `
-            <button class="story-card view-story-btn" data-story-id="${esc(s.id)}" style="background:${hex};">
-              ${(bgSrc || isCloud) ? `<img class="story-bg" referrerpolicy="no-referrer" data-media-uri="${esc(s.mediaUri)}" src="${esc(bgSrc)}" alt="${esc(author.name)}" style="${bgSrc ? '' : 'display:none;'}" />` : ''}
+            <button class="story-card view-story-btn" data-story-id="${esc(s.id)}" style="background:${bgStyle};">
+              ${(thumbSrc || isCloud) ? `<img class="story-bg ${photoFilterClass(s.overlaySpec)}" referrerpolicy="no-referrer" data-media-uri="${bgSrc || isCloud ? esc(s.mediaUri) : ''}" src="${esc(thumbSrc)}" alt="${esc(author.name)}" style="${thumbSrc ? '' : 'display:none;'}" />` : ''}
               <div class="story-scrim">
-                <span class="story-ring">${avatarHtml(author.name, author.avatar, 30, false)}</span>
-                <div>
-                  ${s.isSavedHighlight ? `<span class="badge" style="font-size:9px;padding:1px 6px;">★ Highlight</span>` : ''}
-                  ${s.caption ? `<div style="font-size:11px;margin-bottom:4px;opacity:0.95;line-height:1.25;">${esc(s.caption.slice(0, 46))}</div>` : ''}
+                <div class="story-card-top-row">
+                  <span class="story-ring">${avatarHtml(author.name, author.avatar, 24, false)}</span>
+                  ${s.musicTitle ? `<span class="story-card-music" title="${esc(s.musicTitle)}">${iconSvg('music', 11)}</span>` : ''}
+                </div>
+                ${(!thumbSrc && !isCloud && s.caption) ? `<div style="font-size:10.5px;line-height:1.25;font-weight:600;color:#fff;text-align:center;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;padding:0 2px;">${esc(s.caption)}</div>` : ''}
+                <div style="min-width:0;">
+                  ${s.isSavedHighlight ? `<span class="badge" style="font-size:8.5px;padding:1px 5px;margin-bottom:2px;">★ Highlight</span>` : ''}
                   <div class="story-name">${esc(author.name)}</div>
                 </div>
               </div>
@@ -1824,16 +2183,19 @@ function renderCenterStage() {
               const isSaved = state.savedPostIds.has(r.id);
               const src = r.videoUri ? mediaSrc(r.videoUri) : '';
               const isCloud = typeof r.videoUri === 'string' && r.videoUri.startsWith('firestore://media/');
+              const ytId = extractYoutubeId(r.youtubeVideoId);
               return `
                 <section class="reel-slide" data-reel-idx="${idx}" data-reel-id="${esc(r.id)}">
-                  ${r.videoUri ? `
+                  ${ytId ? `
+                    <iframe class="reel-slide-youtube" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytId)}?rel=0&playsinline=1" title="${esc(r.caption || 'Reel Video')}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+                  ` : (r.videoUri ? `
                     <video class="reel-slide-video" playsinline controls preload="metadata" data-media-uri="${esc(r.videoUri)}" src="${esc(src)}" style="${src || !isCloud ? '' : 'display:none;'}"></video>
                     ${isCloud ? `<div class="media-loading-box" data-media-fallback="1" style="${src ? 'display:none;' : ''}">Loading Reel video...</div>` : ''}
                   ` : `
                     <div class="reel-slide-text-card" style="background:linear-gradient(155deg,${hex},#0B0E1E);">
                       ${esc(r.caption)}
                     </div>
-                  `}
+                  `)}
                   <div class="reel-slide-gradient"></div>
                   <div class="reel-slide-meta">
                     <div class="open-user-profile" data-uid="${esc(r.authorId)}" style="display:flex;align-items:center;gap:10px;cursor:pointer;width:fit-content;">
@@ -2080,13 +2442,17 @@ function renderCenterStage() {
 
         <div class="card" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
           <div>
-            <div style="font-weight:700;">HELLO Website, Laptop &amp; Android App</div>
-            <div class="muted">Install on your laptop, copy the website link, or download Android APK v1.8.7</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-weight:700;">New Version Downloads &amp; Updates</span>
+              <span class="badge">Web v${WEB_VERSION} · APK v${APP_VERSION}</span>
+            </div>
+            <div class="muted">Download Android APK v${APP_VERSION}, update Website to Web v${WEB_VERSION}, or install on laptop</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-violet open-get-app-btn" id="installLaptopBtnHub">${iconSvg('laptop', 16)}<span>Website &amp; Laptop App</span></button>
+            <a class="btn btn-primary apk-download-link" href="${APK_URL}" download="hello-social-v${APP_VERSION}.apk" rel="noopener noreferrer">${iconSvg('phone', 16)}<span>Download APK v${APP_VERSION}</span></a>
+            <button class="btn btn-violet open-get-app-btn" id="installLaptopBtnHub">${iconSvg('laptop', 16)}<span>All Download Options</span></button>
+            <button class="btn btn-secondary force-refresh-web-btn" type="button">${iconSvg('check', 15)}<span>Update Web v${WEB_VERSION}</span></button>
             <button class="btn btn-secondary copy-website-url-btn" type="button">${iconSvg('share', 15)}<span>Copy Website</span></button>
-            <a class="btn btn-secondary" href="${APK_URL}" target="_blank" rel="noopener noreferrer">${iconSvg('phone', 16)}<span>Android APK</span></a>
             <button class="btn btn-secondary" id="signOutBtnHub">${iconSvg('logout', 16)}<span>Sign Out</span></button>
           </div>
         </div>
@@ -2589,6 +2955,20 @@ function renderCenterStage() {
         `).join('')}
       </div>
 
+      ${!state.hideUpdateBanner ? `
+        <div class="update-v188-strip">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+            <span class="badge">NEW v${APP_VERSION}</span>
+            <div style="font-size:12.5px;font-weight:600;line-height:1.3;">HELLO Android v${APP_VERSION} &amp; Web v${WEB_VERSION} ready to download</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <a class="btn btn-primary apk-download-link" href="${APK_URL}" download="hello-social-v${APP_VERSION}.apk" rel="noopener noreferrer" style="min-height:32px;padding:5px 11px;font-size:12px;">${iconSvg('phone', 14)}<span>Download APK v${APP_VERSION}</span></a>
+            <button class="btn btn-secondary open-get-app-btn" type="button" style="min-height:32px;padding:5px 10px;font-size:12px;">Options</button>
+            <button class="icon-btn" id="dismissV188StripBtn" type="button" title="Hide update banner" style="width:28px;height:28px;">${iconSvg('close', 14)}</button>
+          </div>
+        </div>
+      ` : ''}
+
       <div class="feed-list">
         ${posts.length === 0 ? `<div class="card muted">No posts match this feed filter yet.</div>` : posts.map((p) => renderPostCard(p)).join('')}
       </div>
@@ -2598,7 +2978,7 @@ function renderCenterStage() {
 
 function renderModals() {
   const uid = state.user?.uid;
-  const liveCall = uid ? state.activeCalls[0] : null;
+  const liveCall = uid ? getVisibleActiveCalls()[0] : null;
   let html = '';
 
   if (state.lightboxUri) {
@@ -2634,42 +3014,86 @@ function renderModals() {
   } else if (state.activeStory) {
     const s = state.activeStory;
     const author = resolveAuthor(s.authorId, s.authorName, s.authorAvatar);
-    const hex = /^#[0-9A-Fa-f]{6}$/.test(s.backgroundHex || '') ? s.backgroundHex : '#1E1B4B';
+    const bgStyle = storyBgStyle(s.backgroundHex);
     const storyReacts = state.storyReactionsById[s.id] || [];
     const isMyStory = s.authorId === uid || isAdminUser();
+    const viewerStories = getVisibleStoriesForViewer();
+    const curIdx = Math.max(0, viewerStories.findIndex((item) => item.id === s.id));
+    const ytId = extractYoutubeId(s.youtubeVideoId);
+    const isVideoStory = Boolean(s.mediaUri && s.mediaType === 'video');
+    const hasMedia = Boolean(ytId || s.mediaUri);
+    const filterCls = photoFilterClass(s.overlaySpec);
+    const musicLabel = [s.musicTitle, s.musicArtist].filter(Boolean).join(' · ');
     html += `
-      <div class="modal-backdrop" id="modalBackdrop">
+      <div class="modal-backdrop story-viewer-backdrop" id="modalBackdrop">
         <div class="modal-card story-viewer-card">
-          <div style="padding:14px;display:flex;justify-content:space-between;align-items:center;background:rgba(11,14,30,0.88);">
-            <div style="display:flex;align-items:center;gap:10px;">
-              ${avatarHtml(author.name, author.avatar, 36, false)}
-              <div><div style="font-weight:700;">${esc(author.name)}</div><div class="muted" style="font-size:11px;">${fmtTime(s.createdAt)} · ${s.viewersCount || 0} views</div></div>
+          <div class="story-viewer-header">
+            <div class="story-progress-row">
+              ${viewerStories.map((item, idx) => {
+                const w = idx < curIdx ? 100 : (idx === curIdx ? (state.storyViewerProgress || 0) : 0);
+                return `
+                  <div class="story-progress-track">
+                    <div class="story-progress-fill" ${idx === curIdx ? 'id="storyActiveProgressFill"' : ''} style="width:${w}%;"></div>
+                  </div>
+                `;
+              }).join('')}
             </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              ${s.authorId === uid ? `<button class="btn btn-secondary" id="toggleStoryHighlightBtn" style="padding:4px 9px;min-height:28px;font-size:11px;">${s.isSavedHighlight ? '★ Highlight' : 'Save Highlight'}</button>` : ''}
-              ${isMyStory ? `<button class="icon-btn" id="deleteStoryBtn" style="width:30px;height:30px;color:#FB7185;">${iconSvg('trash', 15)}</button>` : ''}
-              <button class="icon-btn close-modals-btn" style="width:34px;height:34px;">${iconSvg('close', 18)}</button>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+              <div class="open-user-profile" data-uid="${esc(s.authorId)}" style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;cursor:pointer;">
+                ${avatarHtml(author.name, author.avatar, 38, false)}
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:5px;min-width:0;">
+                    <span style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(author.name)}</span>
+                    <span style="color:rgba(255,255,255,0.75);display:inline-flex;flex-shrink:0;" title="${s.privacy === 'friends' ? 'Friends Only' : 'Public'}">${iconSvg(s.privacy === 'friends' ? 'group' : 'globe', 13)}</span>
+                  </div>
+                  <div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${s.isSavedHighlight ? 'Saved on Profile ★' : '24h'} · ${fmtTime(s.createdAt)} · ${s.viewersCount || 0} views${state.storyViewerPaused ? ' · Paused' : ''}</div>
+                </div>
+              </div>
+              <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
+                <button class="icon-btn" id="storyPauseToggleBtn" title="${state.storyViewerPaused ? 'Resume' : 'Pause'}" style="width:36px;height:36px;color:#fff;">${iconSvg(state.storyViewerPaused ? 'play' : 'pause', 16)}</button>
+                <button class="icon-btn" id="shareStoryBtn" title="Share story" style="width:36px;height:36px;color:#fff;">${iconSvg('share', 16)}</button>
+                ${s.authorId === uid ? `<button class="btn btn-secondary" id="toggleStoryHighlightBtn" style="padding:4px 9px;min-height:32px;font-size:11px;">${s.isSavedHighlight ? '★' : 'Save'}</button>` : ''}
+                ${isMyStory ? `<button class="icon-btn" id="deleteStoryBtn" title="Delete story" style="width:36px;height:36px;color:#FB7185;">${iconSvg('trash', 16)}</button>` : ''}
+                <button class="icon-btn close-modals-btn" title="Close story" style="width:36px;height:36px;color:#fff;">${iconSvg('close', 18)}</button>
+              </div>
             </div>
+            ${musicLabel ? `<div class="story-music-pill">${iconSvg('music', 13)}<span>${esc(musicLabel)}</span></div>` : ''}
           </div>
-          <div style="min-height:340px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:${hex};padding:18px;text-align:center;">
-            ${s.mediaUri && s.mediaType === 'video' ? mediaVideoHtml(s.mediaUri, '', 'controls autoplay playsinline style="max-width:100%;max-height:380px;border-radius:12px;"') : ''}
-            ${s.mediaUri && s.mediaType !== 'video' ? mediaImgHtml(s.mediaUri, '', 'Story', 'style="max-width:100%;max-height:380px;border-radius:12px;"') : ''}
-            ${s.caption ? `<div style="margin-top:12px;font-size:16px;font-weight:700;color:#fff;">${esc(s.caption)}</div>` : ''}
+          <div class="story-viewer-stage" style="${!hasMedia ? `background:${bgStyle};` : ''}">
+            <button type="button" class="story-nav-zone prev ${(isVideoStory || ytId) ? 'has-video' : ''}" id="storyPrevBtn" aria-label="Previous story">${iconSvg('chevronLeft', 26)}</button>
+            <button type="button" class="story-nav-zone next ${(isVideoStory || ytId) ? 'has-video' : ''}" id="storyNextBtn" aria-label="Next story">${iconSvg('chevronRight', 26)}</button>
+            ${ytId ? `<iframe class="story-viewer-youtube" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytId)}?rel=0&playsinline=1&autoplay=1" title="${esc(s.caption || 'Story Video')}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>` : ''}
+            ${!ytId && isVideoStory ? mediaVideoHtml(s.mediaUri, '', 'id="storyViewerVideo" class="story-viewer-media" controls autoplay playsinline') : ''}
+            ${!ytId && s.mediaUri && !isVideoStory ? mediaImgHtml(s.mediaUri, '', s.caption || 'Story', `class="story-viewer-media ${filterCls}"`) : ''}
+            ${!hasMedia ? `<div class="story-viewer-text-card">${esc(s.caption || 'Story')}</div>` : ''}
           </div>
-          <div style="padding:12px;background:#111428;display:flex;flex-direction:column;gap:8px;">
-            ${storyReacts.length ? `<div style="font-size:12px;color:#CBD5E1;max-height:70px;overflow-y:auto;">${storyReacts.map((sr) => `<div><strong>${esc(sr.userName)}</strong> ${esc(sr.emoji)} ${sr.replyText ? esc(sr.replyText) : ''}</div>`).join('')}</div>` : ''}
-            <div style="display:flex;justify-content:space-around;gap:6px;">
+          <div class="story-viewer-footer">
+            ${(hasMedia && s.caption) ? `<div class="story-caption-bar">${esc(s.caption)}</div>` : ''}
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:#94A3B8;">
+              <span>💬 ${storyReacts.length} reaction${storyReacts.length === 1 ? '' : 's'}</span>
+              <span>${curIdx + 1} / ${Math.max(1, viewerStories.length)}</span>
+            </div>
+            ${storyReacts.length ? `<div style="font-size:12px;color:#CBD5E1;max-height:68px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;">${storyReacts.map((sr) => `<div><strong>${esc(sr.userName)}</strong> ${esc(sr.emoji)} ${sr.replyText ? esc(sr.replyText) : ''}</div>`).join('')}</div>` : ''}
+            <div style="display:flex;justify-content:space-between;gap:6px;">
               ${STORY_REACTIONS.map((em) => `<button type="button" class="reaction-emoji-btn react-story-btn" data-emoji="${em}">${em}</button>`).join('')}
             </div>
-            <div style="display:flex;gap:6px;">
-              <input class="field" id="storyReplyInput" placeholder="Reply to story..." style="background:#1B203B;color:#fff;" />
-              <button class="btn btn-primary" id="sendStoryReplyBtn">Send</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input class="field" id="storyReplyInput" placeholder="Reply to story..." style="background:#171C36;color:#fff;flex:1;min-height:40px;" />
+              <button class="btn btn-primary" id="sendStoryReplyBtn" style="min-height:40px;">Send</button>
             </div>
           </div>
         </div>
       </div>
     `;
   } else if (state.showCreateStoryModal) {
+    const storyThemes = [
+      '#1E1B4B,#4338CA',
+      '#BE123C,#FB7185',
+      '#0F766E,#06B6D4',
+      '#833AB4,#FD1D1D,#FCB045',
+      '#065F46,#10B981',
+      '#111827,#374151'
+    ];
     html += `
       <div class="modal-backdrop" id="modalBackdrop">
         <div class="modal-card">
@@ -2678,14 +3102,19 @@ function renderModals() {
             <button class="icon-btn close-modals-btn" style="width:34px;height:34px;">${iconSvg('close', 18)}</button>
           </div>
           <input class="field" id="storyCaptionInput" placeholder="Write a story caption..." value="${esc(state.storyDraftCaption)}" />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <input class="field" id="storyMusicTitleInput" placeholder="Song / Music title (optional)" value="${esc(state.storyDraftMusicTitle)}" />
+            <input class="field" id="storyMusicArtistInput" placeholder="Artist name (optional)" value="${esc(state.storyDraftMusicArtist)}" />
+          </div>
+          <input class="field" id="storyYoutubeInput" placeholder="YouTube Shorts / Video link (optional)" value="${esc(state.storyDraftYoutube)}" />
           <select class="select-field" id="storyPrivacySelect">
             <option value="public" ${state.storyPrivacy === 'public' ? 'selected' : ''}>Public Story</option>
             <option value="friends" ${state.storyPrivacy === 'friends' ? 'selected' : ''}>Friends Only</option>
           </select>
-          <div style="display:flex;gap:8px;align-items:center;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <span class="muted" style="font-size:12px;">Theme:</span>
-            ${['#1E1B4B', '#FF5A5F', '#7C3AED', '#0F766E', '#E11D48'].map((hex) => `
-              <button type="button" class="story-bg-pick" data-hex="${hex}" style="width:26px;height:26px;border-radius:999px;border:${state.storyBgHex === hex ? '2.5px solid #fff' : '1px solid var(--border)'};background:${hex};cursor:pointer;"></button>
+            ${storyThemes.map((hex) => `
+              <button type="button" class="story-bg-pick" data-hex="${hex}" style="width:28px;height:28px;border-radius:999px;border:${state.storyBgHex === hex ? '2.5px solid #fff' : '1px solid var(--border)'};background:${storyBgStyle(hex)};cursor:pointer;"></button>
             `).join('')}
           </div>
           ${state.storyMediaPreview ? `
@@ -2708,6 +3137,7 @@ function renderModals() {
             <button class="icon-btn close-modals-btn" style="width:34px;height:34px;">${iconSvg('close', 18)}</button>
           </div>
           <textarea class="field" id="reelCaptionInput" rows="2" placeholder="Write a caption for your Reel...">${esc(state.reelDraftCaption)}</textarea>
+          <input class="field" id="reelYoutubeInput" placeholder="YouTube Shorts / Video link (optional)" value="${esc(state.reelDraftYoutube)}" />
           <select class="select-field" id="reelCatSelect">
             ${['Trending', 'Comedy', 'Music', 'Gaming', 'Tech', 'Sports'].map((c) => `<option ${state.reelDraftCategory === c ? 'selected' : ''}>${c}</option>`).join('')}
           </select>
@@ -2864,6 +3294,29 @@ function renderModals() {
           </div>
           ${state.statusBanner ? `<div class="${state.statusIsError ? 'error-box' : 'notice-box'}">${esc(state.statusBanner)}</div>` : ''}
 
+          <div style="padding:14px;border-radius:14px;background:linear-gradient(145deg,rgba(255,90,95,0.12),rgba(124,58,237,0.14));border:1px solid rgba(255,90,95,0.34);display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>📱 Download Android APK (v${APP_VERSION})</strong>
+              <span class="badge">APK v${APP_VERSION} · Web v${WEB_VERSION}</span>
+            </div>
+            <div style="font-size:12.5px;line-height:1.45;">
+              <strong>Package:</strong> <code>hello-social-v${APP_VERSION}.apk</code> · Android 7.0+<br/>
+              <span class="muted">What's New: Owner-customizable Secret Love cover, Pro Voice &amp; Gesture Control, and crisp Story cards &amp; viewer.</span>
+            </div>
+            <div style="padding:8px 10px;border-radius:10px;background:var(--bg);font-size:12px;word-break:break-all;border:1px solid var(--border);">${esc(APK_URL)}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <a class="btn btn-primary apk-download-link" href="${APK_URL}" download="hello-social-v${APP_VERSION}.apk" rel="noopener noreferrer">${iconSvg('phone', 16)}<span>Download APK v${APP_VERSION}</span></a>
+              <a class="btn btn-secondary" href="${RELEASES_LATEST_URL}" target="_blank" rel="noopener noreferrer">Latest Release</a>
+              <a class="btn btn-secondary" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">All Releases</a>
+              <button class="btn btn-secondary copy-apk-url-btn" type="button">${iconSvg('check', 15)}<span>Copy APK Link</span></button>
+              <button class="btn btn-secondary" id="shareApkModalBtn" type="button">${iconSvg('share', 15)}<span>Share v${APP_VERSION}</span></button>
+              <button class="btn btn-violet force-refresh-web-btn" type="button">${iconSvg('check', 15)}<span>Update Web (v${WEB_VERSION})</span></button>
+            </div>
+            <div class="muted" style="font-size:11.5px;line-height:1.4;">
+              Tip: After downloading the APK on Android, tap Open → if prompted, allow "Install unknown apps" for your browser → Install. Or tap "Latest Release" if the direct asset link is still publishing.
+            </div>
+          </div>
+
           <div style="padding:14px;border-radius:14px;background:var(--elevated);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <strong>💻 Laptop / Desktop App (Windows · Mac · Linux)</strong>
@@ -2886,21 +3339,13 @@ function renderModals() {
           </div>
 
           <div style="padding:14px;border-radius:14px;background:var(--elevated);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
-            <strong>🌐 Official HELLO Website</strong>
+            <strong>🌐 Official HELLO Website (Web v${WEB_VERSION})</strong>
             <div style="padding:8px 10px;border-radius:10px;background:var(--bg);font-size:12.5px;word-break:break-all;border:1px solid var(--border);">${esc(WEBSITE_URL)}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-primary copy-website-url-btn" type="button">${iconSvg('check', 15)}<span>Copy Website Link</span></button>
               <button class="btn btn-secondary" id="shareWebsiteModalBtn" type="button">${iconSvg('share', 15)}<span>Share Link</span></button>
               <a class="btn btn-secondary" href="${WEBSITE_URL}" target="_blank" rel="noopener noreferrer">Open Tab</a>
             </div>
-          </div>
-
-          <div style="padding:14px;border-radius:14px;background:var(--elevated);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-            <div>
-              <strong>📱 Android Phone App (APK)</strong>
-              <div class="muted" style="font-size:12px;">Latest Android release v1.8.7</div>
-            </div>
-            <a class="btn btn-primary" href="${APK_URL}" target="_blank" rel="noopener noreferrer">${iconSvg('phone', 16)}<span>Download APK</span></a>
           </div>
         </div>
       </div>
@@ -2957,7 +3402,7 @@ function renderShell() {
           </button>
 
           <div class="top-actions">
-            <button class="btn btn-secondary open-get-app-btn" id="openGetAppTopBtn" title="Website, Laptop & Android Download" style="padding:6px 12px;min-height:36px;font-size:12.5px;">${iconSvg('laptop', 16)}<span>App &amp; Laptop</span></button>
+            <button class="btn download-v188-pill open-get-app-btn" id="openGetAppTopBtn" title="Download Android APK v${APP_VERSION} &amp; Update Web v${WEB_VERSION}" style="padding:6px 12px;min-height:36px;font-size:12.5px;">${iconSvg('phone', 16)}<span>Download v${APP_VERSION}</span></button>
             <button class="icon-btn" id="themeToggleBtn" title="Day / Night Mode">${iconSvg(state.theme === 'dark' ? 'sun' : 'moon', 19)}</button>
             <button class="icon-btn ${state.tab === 'search' ? 'active' : ''}" data-tab="search" title="Search HELLO">${iconSvg('search', 19)}</button>
             <button class="icon-btn ${state.tab === 'messenger' ? 'active' : ''}" data-tab="messenger" title="Messenger">
@@ -3013,9 +3458,19 @@ function renderShell() {
                 <button class="side-item" data-tab="pages"><span class="side-item-left">${iconSvg('flag', 18)}<span>Pages</span></span></button>
                 <button class="side-item" data-tab="events"><span class="side-item-left">${iconSvg('event', 18)}<span>Events</span></span></button>
                 <button class="side-item" data-tab="saved"><span class="side-item-left">${iconSvg('bookmark', 18)}<span>Saved Items</span></span></button>
+                <button class="side-item" id="toggleVoiceGestureSideBtn" type="button"><span class="side-item-left">${iconSvg('mic', 18)}<span>Voice &amp; Gesture: ${state.vgEnabled ? 'On ✓' : 'Off'}</span></span></button>
                 <button class="side-item" data-tab="settings"><span class="side-item-left">${iconSvg('user', 18)}<span>Settings & Privacy</span></span></button>
-                <button class="side-item open-get-app-btn" id="openGetAppSideBtn"><span class="side-item-left">${iconSvg('laptop', 18)}<span>Website &amp; Laptop App</span></span></button>
+                <button class="side-item open-get-app-btn" id="openGetAppSideBtn"><span class="side-item-left">${iconSvg('phone', 18)}<span>Download &amp; Update (v${APP_VERSION})</span></span></button>
                 ${isAdminUser() ? `<button class="side-item" data-tab="owner_dashboard"><span class="side-item-left">${iconSvg('verified', 18)}<span>Owner Dashboard</span></span></button>` : ''}
+              </div>
+              <div class="card update-v188-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <strong style="font-size:13.5px;">New Release v${APP_VERSION}</strong>
+                  <span class="badge">Web v${WEB_VERSION}</span>
+                </div>
+                <div class="muted" style="font-size:12px;line-height:1.4;">Get the latest Android APK (v${APP_VERSION}) or update Web App.</div>
+                <a class="btn btn-primary apk-download-link" href="${APK_URL}" download="hello-social-v${APP_VERSION}.apk" rel="noopener noreferrer" style="width:100%;min-height:36px;font-size:12.5px;">${iconSvg('phone', 15)}<span>Download APK v${APP_VERSION}</span></a>
+                <button class="btn btn-secondary open-get-app-btn" type="button" style="width:100%;min-height:34px;font-size:12px;">All Download Options</button>
               </div>
             </aside>
           ` : ''}
@@ -3245,7 +3700,10 @@ function openPicker(inputId) {
 }
 
 function closeAllModals() {
+  clearStoryViewerTimer();
   state.activeStory = null;
+  state.storyViewerPaused = false;
+  state.storyInputFocused = false;
   state.lightboxUri = '';
   state.showCreateStoryModal = false;
   state.showCreateReelModal = false;
@@ -3273,6 +3731,28 @@ function closeAllModals() {
 
 function bindEvents() {
   document.getElementById('googleSignInBtn')?.addEventListener('click', signInGoogle);
+  document.getElementById('enterOwnerSpaceBtn')?.addEventListener('click', () => {
+    state.tab = 'owner_profile';
+    signInGoogle();
+  });
+  document.querySelectorAll('.open-owner-showcase .love-hero-bg').forEach((img) => {
+    img.addEventListener('error', () => {
+      if (!img.dataset.fallbackApplied) {
+        img.dataset.fallbackApplied = '1';
+        img.src = './secret-love-art.jpg';
+      }
+    });
+  });
+  document.querySelectorAll('.open-owner-showcase img[alt]').forEach((img) => {
+    if (!img.classList.contains('love-hero-bg') && !img.classList.contains('founder-signature-img')) {
+      img.addEventListener('error', () => {
+        if (!img.dataset.fallbackApplied) {
+          img.dataset.fallbackApplied = '1';
+          img.src = './hello-logo.png';
+        }
+      });
+    }
+  });
   document.getElementById('copyDomainBtn')?.addEventListener('click', () => {
     if (state.unauthorizedDomain) {
       navigator.clipboard?.writeText(state.unauthorizedDomain);
@@ -3290,6 +3770,40 @@ function bindEvents() {
       const ok = await copyTextSafe(WEBSITE_URL);
       showBanner(ok ? `Official Website link copied: ${WEBSITE_URL}` : `Website URL: ${WEBSITE_URL}`);
     });
+  });
+  document.querySelectorAll('.copy-apk-url-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ok = await copyTextSafe(APK_URL);
+      showBanner(ok ? `Android APK v${APP_VERSION} link copied!` : `APK URL: ${APK_URL}`);
+    });
+  });
+  document.querySelectorAll('.apk-download-link').forEach((link) => {
+    link.addEventListener('click', () => {
+      showBanner(`Downloading HELLO Android APK v${APP_VERSION}... If blocked, tap Latest Release.`);
+    });
+  });
+  document.querySelectorAll('.force-refresh-web-btn').forEach((btn) => {
+    btn.addEventListener('click', forceRefreshWebsiteApp);
+  });
+  document.getElementById('dismissV188StripBtn')?.addEventListener('click', () => {
+    state.hideUpdateBanner = true;
+    localStorage.setItem('hello_hide_v188_banner_v26', '1');
+    render();
+  });
+  document.getElementById('toggleVoiceGestureSideBtn')?.addEventListener('click', toggleVoiceGesture);
+  document.getElementById('shareApkModalBtn')?.addEventListener('click', async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `HELLO v${APP_VERSION} Android APK`,
+          text: `Download HELLO v${APP_VERSION} Android APK or open Web v${WEB_VERSION}:`,
+          url: APK_URL
+        });
+        return;
+      } catch (_) {}
+    }
+    await copyTextSafe(APK_URL);
+    showBanner(`Android APK v${APP_VERSION} link copied: ${APK_URL}`);
   });
   document.getElementById('shareWebsiteModalBtn')?.addEventListener('click', async () => {
     if (navigator.share) {
@@ -3409,6 +3923,9 @@ function bindEvents() {
   document.getElementById('openCreateStoryBtn')?.addEventListener('click', () => { state.showCreateStoryModal = true; render(); });
   document.getElementById('createStoryCardBtn')?.addEventListener('click', () => { state.showCreateStoryModal = true; render(); });
   document.getElementById('storyCaptionInput')?.addEventListener('input', (e) => { state.storyDraftCaption = e.target.value; });
+  document.getElementById('storyMusicTitleInput')?.addEventListener('input', (e) => { state.storyDraftMusicTitle = e.target.value; });
+  document.getElementById('storyMusicArtistInput')?.addEventListener('input', (e) => { state.storyDraftMusicArtist = e.target.value; });
+  document.getElementById('storyYoutubeInput')?.addEventListener('input', (e) => { state.storyDraftYoutube = e.target.value; });
   document.getElementById('storyPrivacySelect')?.addEventListener('change', (e) => { state.storyPrivacy = e.target.value; });
   document.querySelectorAll('.story-bg-pick').forEach((b) => {
     b.addEventListener('click', () => { state.storyBgHex = b.getAttribute('data-hex'); render(); });
@@ -3424,12 +3941,13 @@ function bindEvents() {
   document.getElementById('submitStoryBtn')?.addEventListener('click', async () => {
     if (!state.user || state.isUploading) return;
     const cap = state.storyDraftCaption.trim();
+    const ytId = extractYoutubeId(state.storyDraftYoutube);
     const file = state.storyMediaFile;
-    if (!cap && !file) { showBanner('Add a caption or choose a photo/video.', true); return; }
+    if (!cap && !file && !ytId) { showBanner('Add a caption, YouTube link, or choose a photo/video.', true); return; }
     try {
       const me = state.me || { displayName: state.user.displayName || 'Hello Member', photoUrl: state.user.photoURL || '' };
       const uri = file ? await uploadMediaBlob(file, '', 'Publishing story...') : '';
-      const mType = file ? (file.type?.startsWith('video/') ? 'video' : 'image') : 'text';
+      const mType = file ? (file.type?.startsWith('video/') ? 'video' : 'image') : (ytId ? 'video' : 'text');
       const friendUids = state.friendships.flatMap((f) => f.participantUids || []).filter((x) => x !== state.user.uid);
       const priv = state.storyPrivacy === 'friends' ? 'friends' : 'public';
       await addDoc(collection(db, 'stories'), {
@@ -3438,8 +3956,11 @@ function bindEvents() {
         authorAvatar: me.photoUrl || '',
         mediaUri: uri,
         mediaType: mType,
+        youtubeVideoId: ytId,
+        musicTitle: (state.storyDraftMusicTitle || '').trim().slice(0, 120),
+        musicArtist: (state.storyDraftMusicArtist || '').trim().slice(0, 120),
         caption: cap.slice(0, 500),
-        backgroundHex: state.storyBgHex || '#1E1B4B',
+        backgroundHex: state.storyBgHex || '#1E1B4B,#4338CA',
         privacy: priv,
         allowedViewerUids: priv === 'friends' ? friendUids.slice(0, 200) : [],
         viewersCount: 0,
@@ -3448,6 +3969,9 @@ function bindEvents() {
         createdAt: serverTimestamp()
       });
       state.storyDraftCaption = '';
+      state.storyDraftMusicTitle = '';
+      state.storyDraftMusicArtist = '';
+      state.storyDraftYoutube = '';
       setPreviewFile('storyMediaFile', 'storyMediaPreview', null);
       state.showCreateStoryModal = false;
       showBanner('Story published!');
@@ -3459,13 +3983,15 @@ function bindEvents() {
   // Reels Modal & Pickers
   document.getElementById('openCreateReelBtn')?.addEventListener('click', () => { state.showCreateReelModal = true; render(); });
   document.getElementById('reelCaptionInput')?.addEventListener('input', (e) => { state.reelDraftCaption = e.target.value; });
+  document.getElementById('reelYoutubeInput')?.addEventListener('input', (e) => { state.reelDraftYoutube = e.target.value; });
   document.getElementById('reelCatSelect')?.addEventListener('change', (e) => { state.reelDraftCategory = e.target.value; });
   document.getElementById('pickReelMediaBtn')?.addEventListener('click', () => openPicker('gReelFileInput'));
   document.getElementById('clearReelMediaBtn')?.addEventListener('click', () => setPreviewFile('reelMediaFile', 'reelMediaPreview', null));
   document.getElementById('submitReelBtn')?.addEventListener('click', async () => {
     if (!state.user || state.isUploading) return;
     const cap = state.reelDraftCaption.trim();
-    if (!cap) { showBanner('Write a Reel caption first.', true); return; }
+    const ytId = extractYoutubeId(state.reelDraftYoutube);
+    if (!cap && !ytId) { showBanner('Write a Reel caption or add a YouTube Shorts link.', true); return; }
     try {
       const me = state.me || { displayName: state.user.displayName || 'Hello Member', photoUrl: state.user.photoURL || '' };
       const videoUri = state.reelMediaFile ? await uploadMediaBlob(state.reelMediaFile, '', 'Uploading Reel video...') : '';
@@ -3475,6 +4001,7 @@ function bindEvents() {
         authorAvatar: me.photoUrl || '',
         caption: cap.slice(0, 1000),
         videoUri,
+        youtubeVideoId: ytId,
         coverHex: state.reelCoverHex || '#1E1B4B',
         category: state.reelDraftCategory || 'Trending',
         likesCount: 0,
@@ -3483,6 +4010,7 @@ function bindEvents() {
         createdAt: serverTimestamp()
       });
       state.reelDraftCaption = '';
+      state.reelDraftYoutube = '';
       setPreviewFile('reelMediaFile', 'reelMediaPreview', null);
       state.showCreateReelModal = false;
       showBanner('Reel published!');
@@ -3518,18 +4046,21 @@ function bindEvents() {
 
   document.querySelectorAll('.answer-call-btn').forEach((b) => {
     b.addEventListener('click', () => {
+      stopIncomingCallAudio();
       const c = state.activeCalls.find((x) => x.id === b.getAttribute('data-call-id'));
       if (c) updateCallStatus(c, 'active');
     });
   });
   document.querySelectorAll('.decline-call-btn').forEach((b) => {
     b.addEventListener('click', () => {
+      stopIncomingCallAudio();
       const c = state.activeCalls.find((x) => x.id === b.getAttribute('data-call-id'));
       if (c) updateCallStatus(c, 'declined');
     });
   });
   document.querySelectorAll('.end-call-btn').forEach((b) => {
     b.addEventListener('click', () => {
+      stopIncomingCallAudio();
       const c = state.activeCalls.find((x) => x.id === b.getAttribute('data-call-id'));
       if (c) updateCallStatus(c, 'ended');
     });
@@ -4023,17 +4554,55 @@ async function toggleVoiceGesture() {
   setVoiceGestureStoredEnabled(next);
   if (next) {
     await vgController.start();
-    showBanner('Voice & Gesture Control enabled.');
   } else {
     vgController.stop();
-    showBanner('Voice & Gesture Control disabled.');
   }
   render();
 }
 
+async function toggleGestureCamera(forcedNext) {
+  const next = typeof forcedNext === 'boolean' ? forcedNext : !state.vgCameraEnabled;
+  state.vgCameraEnabled = next;
+  setGestureCameraStoredEnabled(next);
+  await vgController.setCameraScanEnabled(next);
+  render();
+}
+
+function toggleCallerVoice() {
+  const next = !state.callerVoiceEnabled;
+  state.callerVoiceEnabled = next;
+  setCallerVoiceStoredEnabled(next);
+  if (!next) {
+    callerVoiceCtrl.stop();
+    callerVoiceDucked = false;
+  } else {
+    const incoming = getCurrentIncomingRingingCall();
+    if (incoming) {
+      updateRingtone(true, incoming);
+    }
+  }
+  render();
+}
+
+function setCallerVoiceMode(mode) {
+  state.callerVoiceMode = setCallerVoiceStoredMode(mode);
+  render();
+}
+
 const vgController = createVoiceGestureController({
+  isIncomingCallRinging: () => Boolean(getCurrentIncomingRingingCall()),
   onCommand(cmd) {
     if (!state.user) return;
+    if (cmd.type === 'call' && cmd.action === 'ignore') {
+      const incoming = getCurrentIncomingRingingCall();
+      if (!incoming) return;
+      state.ignoredCallIds.add(incoming.id);
+      stopIncomingCallAudio();
+      vgController.setIncomingCallActive(false);
+      vgController.setCallListeningOnly(false);
+      render();
+      return;
+    }
     if (cmd.type === 'navigate') {
       closeAllModals();
       const targetTab = cmd.tab === 'home' ? 'feed' : (cmd.tab === 'secretlove' ? 'secret_love' : cmd.tab);
@@ -4044,7 +4613,10 @@ const vgController = createVoiceGestureController({
       return;
     }
     if (cmd.type === 'scroll') {
-      if (state.tab === 'reels') {
+      const openModal = document.querySelector('#modalBackdrop .modal-card');
+      if (openModal) {
+        openModal.scrollBy({ top: cmd.delta || 400, behavior: 'smooth' });
+      } else if (state.tab === 'reels') {
         scrollToReelSlide((state.reelActiveIndex || 0) + (cmd.delta > 0 ? 1 : -1));
       } else {
         window.scrollBy({ top: cmd.delta || 400, behavior: 'smooth' });
@@ -4052,7 +4624,9 @@ const vgController = createVoiceGestureController({
       return;
     }
     if (cmd.type === 'scrollTop') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      const openModal = document.querySelector('#modalBackdrop .modal-card');
+      if (openModal) openModal.scrollTo({ top: 0, behavior: 'smooth' });
+      else window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     if (cmd.type === 'back') {
@@ -4081,6 +4655,8 @@ const vgController = createVoiceGestureController({
             else vid.play().catch(() => {});
           }
         }
+      } else if (cmd.action === 'next' || cmd.action === 'prev') {
+        window.scrollBy({ top: cmd.action === 'next' ? 420 : -420, behavior: 'smooth' });
       }
       return;
     }
@@ -4091,6 +4667,12 @@ const vgController = createVoiceGestureController({
           const slide = feed?.querySelectorAll('.reel-slide')?.[state.reelActiveIndex || 0];
           const rid = slide?.getAttribute('data-reel-id');
           if (rid) updateDoc(doc(db, 'reels', rid), { likesCount: increment(1) }).catch(() => {});
+        } else if (state.tab === 'marketplace' && state.marketplace[0]) {
+          state.detailListingId = state.marketplace[0].id;
+          render();
+        } else if (state.tab === 'pages' && state.pages[0]) {
+          state.activePageId = state.pages[0].id;
+          render();
         } else {
           const firstPost = state.posts.find((p) => !p.groupId && !p.pageId);
           if (firstPost) toggleLike(firstPost);
@@ -4103,6 +4685,9 @@ const vgController = createVoiceGestureController({
           render();
         } else if (state.tab === 'pages' && state.pages[0]) {
           state.activePageId = state.pages[0].id;
+          render();
+        } else if (state.tab === 'groups' && state.groups[0]) {
+          state.activeGroupId = state.groups[0].id;
           render();
         }
       }
@@ -4124,6 +4709,15 @@ const vgController = createVoiceGestureController({
             if (vid.paused) vid.play().catch(() => {});
             else vid.pause();
           }
+        } else if (state.activeStory || state.lightboxUri || state.detailListingId || state.editListingTarget || state.editPageTarget || state.managePageModal || state.showEditProfileModal) {
+          closeAllModals();
+          render();
+        } else if (state.activeGroupId) {
+          state.activeGroupId = null;
+          render();
+        } else if (state.activePageId) {
+          state.activePageId = null;
+          render();
         } else if (state.tab !== 'feed') {
           state.tab = 'feed';
           render();
@@ -4134,6 +4728,15 @@ const vgController = createVoiceGestureController({
           const slide = feed?.querySelectorAll('.reel-slide')?.[state.reelActiveIndex || 0];
           const rid = slide?.getAttribute('data-reel-id');
           if (rid) updateDoc(doc(db, 'reels', rid), { likesCount: increment(1) }).catch(() => {});
+        } else if (state.tab === 'marketplace' && state.marketplace[0]) {
+          state.detailListingId = state.marketplace[0].id;
+          render();
+        } else if (state.tab === 'pages' && state.pages[0]) {
+          state.activePageId = state.pages[0].id;
+          render();
+        } else if (state.tab === 'groups' && state.groups[0]) {
+          state.activeGroupId = state.groups[0].id;
+          render();
         } else {
           const firstPost = state.posts.find((p) => !p.groupId && !p.pageId);
           if (firstPost) toggleLike(firstPost);
@@ -4146,9 +4749,10 @@ const vgController = createVoiceGestureController({
     setVoiceGestureStoredEnabled(false);
     render();
   },
-  showToast(msg) {
-    state.statusBanner = msg;
-    state.statusIsError = false;
+  onCameraToggleChange(nextCam) {
+    state.vgCameraEnabled = Boolean(nextCam);
+    setGestureCameraStoredEnabled(Boolean(nextCam));
+    render();
   }
 });
 
@@ -4165,8 +4769,10 @@ initFeatures({
   helpers: {
     esc, fmtTime, showBanner, avatarHtml, mediaImgHtml, mediaVideoHtml, mediaSrc,
     iconSvg, resolveAuthor, isValidId, render, openOrCreateDm, selectConversation,
-    openGetAppModal, uploadMediaBlob, setPreviewFile, toggleVoiceGesture,
-    websiteUrl: WEBSITE_URL, apkUrl: APK_URL
+    openGetAppModal, uploadMediaBlob, setPreviewFile, toggleVoiceGesture, toggleGestureCamera,
+    toggleCallerVoice, setCallerVoiceMode, forceRefreshWebsiteApp, copyTextSafe,
+    websiteUrl: WEBSITE_URL, apkUrl: APK_URL, releasesUrl: RELEASES_URL,
+    appVersion: APP_VERSION, webVersion: WEB_VERSION
   }
 });
 

@@ -321,15 +321,17 @@ object AudioTrimmerAndStudio {
         if (!sawInputEOS) {
           val inIdx = codec.dequeueInputBuffer(10_000L)
           if (inIdx >= 0) {
-            val inBuf = codec.getInputBuffer(inIdx)!!
-            val sampleSize = extractor.readSampleData(inBuf, 0)
-            val pts = extractor.sampleTime
-            if (sampleSize < 0 || (pts > endUs + 500_000L)) {
-              codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-              sawInputEOS = true
-            } else {
-              codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-              extractor.advance()
+            val inBuf = codec.getInputBuffer(inIdx)
+            if (inBuf != null) {
+              val sampleSize = extractor.readSampleData(inBuf, 0)
+              val pts = extractor.sampleTime
+              if (sampleSize < 0 || (pts > endUs + 500_000L)) {
+                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                sawInputEOS = true
+              } else {
+                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                extractor.advance()
+              }
             }
           }
         }

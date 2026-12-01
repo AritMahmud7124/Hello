@@ -8,6 +8,8 @@ import android.os.Debug
 import com.example.BuildConfig
 import java.io.File
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class SecurityRiskLevel {
   CLEAN,
@@ -60,6 +62,13 @@ object DeviceIntegrityChecker {
     "/data/local/tmp/re.frida.server",
     "/system/framework/XposedBridge.jar"
   )
+
+  suspend fun assessAsync(
+    context: Context,
+    strictDebugEnforcement: Boolean = false
+  ): DeviceIntegrityReport = withContext(Dispatchers.IO) {
+    assess(context.applicationContext, strictDebugEnforcement)
+  }
 
   fun assess(
     context: Context,

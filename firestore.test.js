@@ -1427,7 +1427,7 @@ test("Posts & Stories allow valid cut music fields and Owner can toggle showCont
     })
   );
 
-  // Owner can set and toggle showContactEmail & showOwnerHandle Public <-> Hidden
+  // Owner can set and toggle showContactEmail, showOwnerHandle & showFounderSignature Public <-> Hidden
   await assertSucceeds(
     ownerDb.collection("app_config").doc("owner").set({
       ownerUid: OWNER_UID,
@@ -1437,6 +1437,7 @@ test("Posts & Stories allow valid cut music fields and Owner can toggle showCont
       about: "Verified platform owner.",
       contactEmail: OWNER_EMAIL,
       showContactEmail: false,
+      showFounderSignature: false,
       updatedAt: ts(),
     })
   );
@@ -1444,11 +1445,12 @@ test("Posts & Stories allow valid cut music fields and Owner can toggle showCont
     ownerDb.collection("app_config").doc("owner").update({
       showContactEmail: true,
       showOwnerHandle: false,
+      showFounderSignature: true,
       updatedAt: ts(),
     })
   );
 
-  // Add Bob as Admin and confirm neither Admin nor regular user can modify showOwnerHandle/showContactEmail
+  // Add Bob as Admin and confirm neither Admin nor regular user can modify owner visibility flags
   await assertSucceeds(
     ownerDb.collection("admins").doc(BOB_UID).set({
       uid: BOB_UID,
@@ -1474,8 +1476,14 @@ test("Posts & Stories allow valid cut music fields and Owner can toggle showCont
       updatedAt: ts(),
     })
   );
+  await assertFails(
+    bobAdminDb.collection("app_config").doc("owner").update({
+      showFounderSignature: false,
+      updatedAt: ts(),
+    })
+  );
 
-  // Non-boolean showContactEmail / showOwnerHandle and non-owner updates are rejected
+  // Non-boolean visibility flags and non-owner updates are rejected
   await assertFails(
     ownerDb.collection("app_config").doc("owner").update({
       showContactEmail: "public",
@@ -1489,9 +1497,16 @@ test("Posts & Stories allow valid cut music fields and Owner can toggle showCont
     })
   );
   await assertFails(
+    ownerDb.collection("app_config").doc("owner").update({
+      showFounderSignature: "hidden",
+      updatedAt: ts(),
+    })
+  );
+  await assertFails(
     aliceDb.collection("app_config").doc("owner").update({
       showContactEmail: true,
       showOwnerHandle: false,
+      showFounderSignature: false,
       updatedAt: ts(),
     })
   );

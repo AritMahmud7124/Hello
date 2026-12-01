@@ -319,11 +319,9 @@ fun FullPhotoImage(
   val frameModifier = modifier
     .fillMaxWidth()
     .then(
-      if (naturalAspect != null) {
-        Modifier.aspectRatio(naturalAspect!!.coerceIn(0.35f, 3.0f), matchHeightConstraintsFirst = false)
-      } else {
-        Modifier.heightIn(min = minHeight, max = maxHeight)
-      }
+      naturalAspect?.let { ratio ->
+        Modifier.aspectRatio(ratio.coerceIn(0.35f, 3.0f), matchHeightConstraintsFirst = false)
+      } ?: Modifier.heightIn(min = minHeight, max = maxHeight)
     )
     .clip(shape)
     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
@@ -601,96 +599,109 @@ fun VideoPlayerBox(
       .background(Color.Black)
   }
 
+  var hasRequestedPlayback by remember(videoUri) { mutableStateOf(autoPlay) }
+  LaunchedEffect(autoPlay, externalToggleNonce) {
+    if (autoPlay || externalToggleNonce > 0) {
+      hasRequestedPlayback = true
+    }
+  }
+
+  val startPlaybackOrShowView = {
+    if (!hasRequestedPlayback) {
+      hasRequestedPlayback = true
+    } else if (hasError) {
+      retryNonce++
+    } else {
+      videoViewRef?.let { vv ->
+        if (isPlaying) {
+          vv.pause()
+          isPlaying = false
+        } else if (prepared) {
+          vv.start()
+          isPlaying = true
+        }
+      }
+    }
+  }
+
   Box(
     modifier = containerModifier.pointerInput(videoUri) {
       detectTapGestures(
         onDoubleTap = if (latestOnDoubleTapState.value != null) {
           { latestOnDoubleTapState.value?.invoke() }
         } else null,
-        onTap = {
-          if (hasError) {
-            retryNonce++
-          } else {
-            videoViewRef?.let { vv ->
-              if (isPlaying) {
-                vv.pause()
-                isPlaying = false
-              } else if (prepared) {
-                vv.start()
-                isPlaying = true
-              }
-            }
-          }
-        }
+        onTap = { startPlaybackOrShowView() }
       )
     },
     contentAlignment = Alignment.Center
   ) {
-    AndroidView(
-      factory = { ctx ->
-        prepared = false
-        VideoView(ctx).apply {
-          if (showMediaController) {
-            val controller = MediaController(ctx)
-            controller.setAnchorView(this)
-            setMediaController(controller)
-          }
-          setOnPreparedListener { mp ->
-            mediaPlayerRef = mp
-            prepared = true
-            hasError = false
-            runCatching {
-              mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            }
-            val shouldNativeLoop = latestLoopingState.value && latestOnEndedState.value == null
-            mp.isLooping = shouldNativeLoop
-            latestOnProgressState.value?.invoke(0L, duration.toLong().coerceAtLeast(0L))
-            if (latestIsActiveState.value && latestAutoPlayState.value) {
-              start()
-              isPlaying = true
-            }
-          }
-          setOnErrorListener { _, _, _ ->
-            prepared = false
-            isLoading = false
-            isPlaying = false
-            hasError = true
-            true
-          }
-          setOnCompletionListener {
-            val ended = latestOnEndedState.value
-            val shouldLoop = latestLoopingState.value
-            if (shouldLoop) {
-              seekTo(0)
-              start()
-              isPlaying = true
-              ended?.invoke()
-            } else if (ended != null) {
-              isPlaying = false
-              ended.invoke()
-            } else {
-              isPlaying = false
-            }
-          }
-          resolvedUri?.let {
-            tag = "${it}_$retryNonce"
-            setVideoURI(it)
-          }
-          videoViewRef = this
-        }
-      },
-      update = { vv ->
-        val next = resolvedUri
-        val nextTag = next?.let { "${it}_$retryNonce" }
-        if (next != null && nextTag != null && vv.tag != nextTag) {
+    if (hasRequestedPlayback) {
+      AndroidView(
+        factory = { ctx ->
           prepared = false
-          vv.tag = nextTag
-          vv.setVideoURI(next)
-        }
-      },
-      modifier = Modifier.fillMaxSize()
-    )
-    if (isLoading) {
+          VideoView(ctx).apply {
+            if (showMediaController) {
+              val controller = MediaController(ctx)
+              controller.setAnchorView(this)
+              setMediaController(controller)
+            }
+            setOnPreparedListener { mp ->
+              mediaPlayerRef = mp
+              prepared = true
+              hasError = false
+              runCatching {
+                mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+              }
+              val shouldNativeLoop = latestLoopingState.value && latestOnEndedState.value == null
+              mp.isLooping = shouldNativeLoop
+              latestOnProgressState.value?.invoke(0L, duration.toLong().coerceAtLeast(0L))
+              if (latestIsActiveState.value && (latestAutoPlayState.value || hasRequestedPlayback)) {
+                start()
+                isPlaying = true
+              }
+            }
+            setOnErrorListener { _, _, _ ->
+              prepared = false
+              isLoading = false
+              isPlaying = false
+              hasError = true
+              true
+            }
+            setOnCompletionListener {
+              val ended = latestOnEndedState.value
+              val shouldLoop = latestLoopingState.value
+              if (shouldLoop) {
+                seekTo(0)
+                start()
+                isPlaying = true
+                ended?.invoke()
+              } else if (ended != null) {
+                isPlaying = false
+                ended.invoke()
+              } else {
+                isPlaying = false
+              }
+            }
+            resolvedUri?.let {
+              tag = "${it}_$retryNonce"
+              setVideoURI(it)
+            }
+            videoViewRef = this
+          }
+        },
+        update = { vv ->
+          val next = resolvedUri
+          val nextTag = next?.let { "${it}_$retryNonce" }
+          if (next != null && nextTag != null && vv.tag != nextTag) {
+            prepared = false
+            vv.tag = nextTag
+            vv.setVideoURI(next)
+          }
+        },
+        modifier = Modifier.fillMaxSize()
+      )
+    }
+    if (isLoading && hasRequestedPlayback) {
       CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp))
     } else if (hasError) {
       Surface(
@@ -709,23 +720,13 @@ fun VideoPlayerBox(
           Text("Couldn't play video · Tap to retry", color = Color.White, style = MaterialTheme.typography.labelMedium)
         }
       }
-    } else if (!isPlaying || !autoPlay) {
+    } else if (!hasRequestedPlayback || !isPlaying || !autoPlay) {
       Surface(
         shape = CircleShape,
         color = Color.Black.copy(alpha = 0.55f),
         modifier = Modifier
           .size(56.dp)
-          .clickable {
-            videoViewRef?.let { vv ->
-              if (isPlaying) {
-                vv.pause()
-                isPlaying = false
-              } else if (prepared) {
-                vv.start()
-                isPlaying = true
-              }
-            }
-          }
+          .clickable { startPlaybackOrShowView() }
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
@@ -1572,11 +1573,11 @@ fun CommentsBottomSheet(
         }
       }
 
-      if (replyingTo != null) {
+      replyingTo?.let { targetReply ->
         val targetAuthor = resolveLiveAuthor(
-          authorId = replyingTo!!.authorId,
-          fallbackName = replyingTo!!.authorName,
-          fallbackAvatar = replyingTo!!.authorAvatar,
+          authorId = targetReply.authorId,
+          fallbackName = targetReply.authorName,
+          fallbackAvatar = targetReply.authorAvatar,
           usersById = usersById,
           me = me
         )
@@ -1618,8 +1619,9 @@ fun CommentsBottomSheet(
   }
 }
 
-const val HELLO_WEBSITE_URL = "https://aritmahmud7124.github.io/Hello-1/"
-const val HELLO_RELEASES_URL = "https://github.com/AritMahmud7124/Hello-1/releases/latest"
+const val HELLO_WEBSITE_URL = "https://aritmahmud7124.github.io/Hello/"
+const val HELLO_APK_URL = "https://github.com/AritMahmud7124/Hello/releases/download/v1.8.8/hello-social-v1.8.8.apk"
+const val HELLO_RELEASES_URL = "https://github.com/AritMahmud7124/Hello/releases/latest"
 
 fun openExternalUrl(context: Context, url: String) {
   runCatching {
@@ -1690,12 +1692,12 @@ fun HelloWebsiteAndLaptopCard(
         }
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Website & Laptop App",
+            text = "Website (Web v28) & APK (v1.8.8)",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
           )
           Text(
-            text = "Use HELLO on browser, install on Windows/Mac/Linux laptops, or share APK.",
+            text = "Use HELLO on browser, install on Windows/Mac/Linux laptops, or download latest Android APK.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -1776,14 +1778,14 @@ fun HelloWebsiteAndLaptopCard(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         OutlinedButton(
-          onClick = { openExternalUrl(context, HELLO_RELEASES_URL) },
+          onClick = { openExternalUrl(context, HELLO_APK_URL) },
           modifier = Modifier
             .weight(1f)
             .testTag("download_latest_apk_button")
         ) {
           Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Android APK", maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text("Download APK", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         OutlinedButton(
           onClick = { shareHelloLinks(context) },

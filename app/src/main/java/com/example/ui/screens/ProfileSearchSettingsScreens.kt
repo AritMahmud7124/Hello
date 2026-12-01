@@ -9,6 +9,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +25,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import com.example.voicegesture.VoiceGestureScrollEffect
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
@@ -63,6 +68,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -100,12 +106,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -129,6 +139,7 @@ import com.example.data.model.Story
 import com.example.data.model.UiState
 import com.example.data.network.YouTubeFetchResult
 import com.example.data.preferences.AppLanguage
+import com.example.data.preferences.CallerVoiceMode
 import com.example.data.preferences.ThemeMode
 import com.example.security.BiometricAuthHelper
 import com.example.security.BiometricAvailability
@@ -206,7 +217,11 @@ fun ProfileScreen(
   var shareTargetPost by remember { mutableStateOf<Post?>(null) }
   var deleteReelTarget by remember { mutableStateOf<Reel?>(null) }
 
+  val profileListState = rememberLazyListState()
+  VoiceGestureScrollEffect(listState = profileListState)
+
   LazyColumn(
+    state = profileListState,
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -230,9 +245,9 @@ fun ProfileScreen(
                 Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary))
               )
           ) {
-            if (!me?.coverUrl.isNullOrBlank()) {
+            me?.coverUrl?.takeIf { it.isNotBlank() }?.let { cover ->
               AsyncImage(
-                model = me!!.coverUrl,
+                model = cover,
                 contentDescription = "Profile cover",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
@@ -259,8 +274,8 @@ fun ProfileScreen(
                 Text(profileMeta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
             }
-            if (!me?.bio.isNullOrBlank()) {
-              Text(me!!.bio, style = MaterialTheme.typography.bodyMedium)
+            me?.bio?.takeIf { it.isNotBlank() }?.let { bioText ->
+              Text(bioText, style = MaterialTheme.typography.bodyMedium)
             }
             Text("$friendCount friends · $displayedFollowerCount followers · ${myPosts.size} posts · ${myReels.size} reels", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1301,7 +1316,7 @@ fun SearchScreen(
   val users = ((communityVm.discoverableUsers.collectAsStateWithLifecycle().value as? UiState.Success)?.data).orEmpty()
   val usersById = remember(users, me) {
     val map = users.associateBy { it.userId }.toMutableMap()
-    if (me != null) map[me!!.userId] = me!!
+    me?.let { currentMe -> map[currentMe.userId] = currentMe }
     map
   }
   val posts = ((socialVm.publicFeed.collectAsStateWithLifecycle().value as? UiState.Success)?.data).orEmpty()
@@ -1506,7 +1521,7 @@ fun SearchScreen(
             IconButton(
               onClick = {
                 commitQueryIfNeeded()
-                if (me != null) communityVm.startDirectChat(me!!, u, onOpenChat)
+                me?.let { currentMe -> communityVm.startDirectChat(currentMe, u, onOpenChat) }
               }
             ) {
               Icon(
@@ -1723,14 +1738,40 @@ fun SettingsScreen(
   onIncognitoPrivateViewingChange: (Boolean) -> Unit = {},
   onDisappearingChat24hChange: (Boolean) -> Unit = {},
   voiceGestureEnabled: Boolean = false,
-  onVoiceGestureChange: (Boolean) -> Unit = {}
+  onVoiceGestureChange: (Boolean) -> Unit = {},
+  gestureCameraEnabled: Boolean = true,
+  onGestureCameraChange: (Boolean) -> Unit = {},
+  callerVoiceAnnouncementEnabled: Boolean = false,
+  onCallerVoiceAnnouncementChange: (Boolean) -> Unit = {},
+  callerVoiceMode: CallerVoiceMode = CallerVoiceMode.BOSS,
+  onCallerVoiceModeChange: (CallerVoiceMode) -> Unit = {},
+  showFounderSignature: Boolean = true
 ) {
   val context = LocalContext.current
-  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage(context) }
-  val report = remember(context, integrityReport, strictDebugMode) {
-    integrityReport ?: DeviceIntegrityChecker.assess(context, strictDebugMode)
+  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage.getInstance(context) }
+  val report by produceState(
+    initialValue = integrityReport ?: DeviceIntegrityReport(
+      isRooted = false,
+      isEmulator = false,
+      isDebuggerAttached = false,
+      isDebugBuild = BuildConfig.DEBUG,
+      strictEnforcement = strictDebugMode,
+      isBlocked = false,
+      findings = emptyList(),
+      riskLevel = SecurityRiskLevel.CLEAN
+    ),
+    context,
+    integrityReport,
+    strictDebugMode
+  ) {
+    value = integrityReport ?: DeviceIntegrityChecker.assessAsync(context, strictDebugMode)
   }
-  val biometricAvailability = remember(context) { BiometricAuthHelper.checkAvailability(context) }
+  val biometricAvailability by produceState(
+    initialValue = BiometricAvailability.AVAILABLE,
+    context
+  ) {
+    value = withContext(Dispatchers.IO) { BiometricAuthHelper.checkAvailability(context) }
+  }
   var biometricEnabled by remember(vault) { mutableStateOf(vault.isBiometricLockEnabled) }
   var hasFreshSession by remember(vault) { mutableStateOf(vault.hasFreshSession()) }
   var securityStatusNotice by remember { mutableStateOf<String?>(null) }
@@ -1765,7 +1806,7 @@ fun SettingsScreen(
     )
     if (camGranted || micGranted) {
       voiceGestureNotice = when {
-        camGranted && micGranted -> "Voice & Gesture control is active."
+        micGranted && (!gestureCameraEnabled || camGranted) -> null
         camGranted -> "Camera gestures active (Microphone permission denied)."
         else -> "Voice commands active (Camera permission denied)."
       }
@@ -1775,8 +1816,23 @@ fun SettingsScreen(
       onVoiceGestureChange(false)
     }
   }
+  val cameraScanPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    if (granted) {
+      voiceGestureNotice = null
+      onGestureCameraChange(true)
+    } else {
+      voiceGestureNotice = "Camera permission was denied. Camera Scan remains OFF."
+      onGestureCameraChange(false)
+    }
+  }
+
+  val settingsListState = rememberLazyListState()
+  VoiceGestureScrollEffect(listState = settingsListState)
 
   LazyColumn(
+    state = settingsListState,
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1817,22 +1873,11 @@ fun SettingsScreen(
                   )
                 }
               }
-              Column {
-                Text(
-                  text = "Voice & Gesture Control",
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.Bold
-                )
-                Text(
-                  text = if (voiceGestureEnabled) {
-                    "Hands-free active · Control tabs, Reels, scroll & likes with voice and front camera."
-                  } else {
-                    "OFF by default to save battery · Enable to navigate HELLO by voice or hand gestures."
-                  },
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-              }
+              Text(
+                text = "Voice & Gesture Control",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+              )
             }
             Switch(
               checked = voiceGestureEnabled,
@@ -1843,17 +1888,51 @@ fun SettingsScreen(
                 } else {
                   val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                   val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                  if (camOk && micOk) {
-                    voiceGestureNotice = "Voice & Gesture control is active."
+                  val needsCam = gestureCameraEnabled && !camOk
+                  if (micOk && !needsCam) {
+                    voiceGestureNotice = null
                     onVoiceGestureChange(true)
                   } else {
-                    voiceGesturePermissionLauncher.launch(
+                    val perms = if (gestureCameraEnabled) {
                       arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                    )
+                    } else {
+                      arrayOf(Manifest.permission.RECORD_AUDIO)
+                    }
+                    voiceGesturePermissionLauncher.launch(perms)
                   }
                 }
               },
               modifier = Modifier.testTag("settings_voice_gesture_switch")
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "Camera Scan",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium
+            )
+            Switch(
+              checked = gestureCameraEnabled,
+              onCheckedChange = { enableCam ->
+                if (!enableCam) {
+                  voiceGestureNotice = null
+                  onGestureCameraChange(false)
+                } else {
+                  val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                  if (camOk) {
+                    voiceGestureNotice = null
+                    onGestureCameraChange(true)
+                  } else {
+                    cameraScanPermissionLauncher.launch(Manifest.permission.CAMERA)
+                  }
+                }
+              },
+              modifier = Modifier.testTag("settings_gesture_camera_switch")
             )
           }
 
@@ -1874,38 +1953,113 @@ fun SettingsScreen(
           }
 
           Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("settings_voice_gesture_guide")
           ) {
             Column(
-              modifier = Modifier.padding(12.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp)
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+              verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
               Text(
-                text = "How to Use Voice & Gesture Control",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
+                text = "Hand Gestures (Front Camera)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
               )
-              VoiceGestureGuideStep(
-                title = "1. Turn On & Permissions",
-                body = "Flip the toggle ON (starts OFF to save battery) and grant Microphone & Front Camera permissions. If denied or unsupported, HELLO continues working normally without crashing."
-              )
-              VoiceGestureGuideStep(
-                title = "2. Supported Voice Commands",
-                body = "Navigation: \"Open Home\", \"Open Reels\", \"Marketplace\", \"Profile\", \"Settings\", \"Messenger\"\nScroll & Back: \"Scroll down\", \"Scroll up\", \"Top\", \"Go back\"\nReels & Actions: \"Next\", \"Previous\", \"Play\", \"Pause\", \"Like\", \"Select\", \"Turn off voice\""
-              )
-              VoiceGestureGuideStep(
-                title = "3. Supported Hand Gestures (Front Camera)",
-                body = "• Swipe Left: Next Reel or Scroll Down\n• Swipe Right: Previous Reel or Scroll Up\n• Open Palm (hold briefly): Pause/Play Reel or Go Back\n• Pinch or Thumbs-Up: Like / Select"
-              )
-              VoiceGestureGuideStep(
-                title = "4. Turning Off & Releasing Hardware",
-                body = "Switch the toggle OFF, tap the close (X) icon on the floating preview box, say \"Turn off voice\", or leave/minimize the app — HELLO immediately stops listening and releases the camera & mic."
+              Text(
+                text = "Swipe Left: Next Reel or Scroll Down\nSwipe Right: Previous Reel or Scroll Up\nOpen Palm (hold ~0.7s): Pause/Play Reel or Go Back\nPinch or Thumbs-Up: Like / Select current item.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
               )
             }
+          }
+        }
+      }
+    }
+
+    item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.testTag("settings_caller_voice_card")
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Row(
+              modifier = Modifier.weight(1f).padding(end = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+              Surface(
+                shape = CircleShape,
+                color = if (callerVoiceAnnouncementEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(40.dp)
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = if (callerVoiceAnnouncementEnabled) Icons.Rounded.RecordVoiceOver else Icons.Rounded.Call,
+                    contentDescription = "Caller Voice Announcement",
+                    tint = if (callerVoiceAnnouncementEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                  )
+                }
+              }
+              Column {
+                Text(
+                  text = "Caller Voice Announcement",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold
+                )
+                Text(
+                  text = if (callerVoiceAnnouncementEnabled) {
+                    "${callerVoiceMode.label} active alongside ringtone"
+                  } else {
+                    "Off — standard ringtone only for incoming calls"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+            }
+            Switch(
+              checked = callerVoiceAnnouncementEnabled,
+              onCheckedChange = onCallerVoiceAnnouncementChange,
+              modifier = Modifier.testTag("settings_caller_voice_switch")
+            )
+          }
+
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              text = "Boss / VIP Voice Mode",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = if (callerVoiceAnnouncementEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              items(CallerVoiceMode.entries) { mode ->
+                FilterChip(
+                  selected = callerVoiceMode == mode,
+                  onClick = { onCallerVoiceModeChange(mode) },
+                  label = { Text(mode.label) },
+                  modifier = Modifier.testTag("settings_caller_voice_mode_${mode.value}")
+                )
+              }
+            }
+            Text(
+              text = if (callerVoiceAnnouncementEnabled) {
+                "Preview: ${callerVoiceMode.sampleLine}"
+              } else {
+                "Selected style: ${callerVoiceMode.sampleLine}"
+              },
+              style = MaterialTheme.typography.labelSmall,
+              color = if (callerVoiceAnnouncementEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
           }
         }
       }
@@ -2629,6 +2783,63 @@ fun SettingsScreen(
     }
 
     item {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.testTag("settings_app_info_card")
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text("App Info · HELLO", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+              text = "v${BuildConfig.VERSION_NAME}",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.primary
+            )
+          }
+          Text(
+            text = "HELLO Social Network · Official Release (${BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          if (showFounderSignature) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Image(
+              painter = painterResource(id = R.drawable.founder_signature),
+              contentDescription = "Verified founder handwritten signature",
+              contentScale = ContentScale.Fit,
+              colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)),
+              modifier = Modifier
+                .height(48.dp)
+                .widthIn(max = 176.dp)
+                .testTag("settings_app_info_founder_signature")
+            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(12.dp)
+              )
+              Text(
+                text = "Founder Signature · Protected App Asset",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+          }
+        }
+      }
+    }
+
+    item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         priv?.let { p ->
           OutlinedButton(
@@ -2727,31 +2938,5 @@ private fun PrefSwitch(label: String, checked: Boolean, onChange: (Boolean) -> U
   Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
     Text(label, style = MaterialTheme.typography.bodyMedium)
     Switch(checked = checked, onCheckedChange = onChange)
-  }
-}
-
-@Composable
-private fun VoiceGestureGuideStep(title: String, body: String) {
-  Surface(
-    color = MaterialTheme.colorScheme.surface,
-    shape = RoundedCornerShape(10.dp),
-    modifier = Modifier.fillMaxWidth()
-  ) {
-    Column(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-      Text(
-        text = title,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary
-      )
-      Text(
-        text = body,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-      )
-    }
   }
 }

@@ -667,19 +667,38 @@ class GovernanceRepository(
     contactEmail: String,
     contactInfo: String,
     showContactEmail: Boolean = false,
-    showOwnerHandle: Boolean = true
+    showOwnerHandle: Boolean = true,
+    showFounderSignature: Boolean = true,
+    secretLoveCoverUrl: String? = null
   ): Result<Unit> = runCatching {
+    requireUserId()
+    val payload = mutableMapOf<String, Any>(
+      "ownerName" to ownerName.trim().take(80),
+      "ownerHandle" to ownerHandle.trim().take(40),
+      "showOwnerHandle" to showOwnerHandle,
+      "ownerAvatar" to ownerAvatar.trim().take(1000),
+      "about" to about.trim().take(600),
+      "contactEmail" to contactEmail.trim().take(160),
+      "showContactEmail" to showContactEmail,
+      "showFounderSignature" to showFounderSignature,
+      "contactInfo" to contactInfo.trim().take(200),
+      "updatedAt" to FieldValue.serverTimestamp()
+    )
+    if (secretLoveCoverUrl != null) {
+      payload["secretLoveCoverUrl"] = secretLoveCoverUrl.trim().take(1000)
+    }
+    db.collection("app_config").document("owner").update(payload).await()
+    Unit
+  }.onFailure { e ->
+    if (e is CancellationException) throw e
+    handleFirestoreError(e, OperationType.UPDATE, "app_config/owner")
+  }
+
+  suspend fun updateSecretLoveCover(secretLoveCoverUrl: String): Result<Unit> = runCatching {
     requireUserId()
     db.collection("app_config").document("owner").update(
       mapOf(
-        "ownerName" to ownerName.trim().take(80),
-        "ownerHandle" to ownerHandle.trim().take(40),
-        "showOwnerHandle" to showOwnerHandle,
-        "ownerAvatar" to ownerAvatar.trim().take(1000),
-        "about" to about.trim().take(600),
-        "contactEmail" to contactEmail.trim().take(160),
-        "showContactEmail" to showContactEmail,
-        "contactInfo" to contactInfo.trim().take(200),
+        "secretLoveCoverUrl" to secretLoveCoverUrl.trim().take(1000),
         "updatedAt" to FieldValue.serverTimestamp()
       )
     ).await()
@@ -691,7 +710,8 @@ class GovernanceRepository(
 
   suspend fun setOwnerVisibility(
     showOwnerHandle: Boolean? = null,
-    showContactEmail: Boolean? = null
+    showContactEmail: Boolean? = null,
+    showFounderSignature: Boolean? = null
   ): Result<Unit> = runCatching {
     requireUserId()
     val updates = mutableMapOf<String, Any>(
@@ -699,6 +719,7 @@ class GovernanceRepository(
     )
     if (showOwnerHandle != null) updates["showOwnerHandle"] = showOwnerHandle
     if (showContactEmail != null) updates["showContactEmail"] = showContactEmail
+    if (showFounderSignature != null) updates["showFounderSignature"] = showFounderSignature
     if (updates.size > 1) {
       db.collection("app_config").document("owner").update(updates).await()
     }

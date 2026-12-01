@@ -372,9 +372,11 @@ data class OwnerConfig(
   val ownerHandle: String = "@founder",
   @get:PropertyName("showOwnerHandle") @field:PropertyName("showOwnerHandle") val showOwnerHandle: Boolean = true,
   val ownerAvatar: String = "",
+  val secretLoveCoverUrl: String = "",
   val about: String = "Founder & Owner of HELLO Social Network.",
   val contactEmail: String = "",
   @get:PropertyName("showContactEmail") @field:PropertyName("showContactEmail") val showContactEmail: Boolean = false,
+  @get:PropertyName("showFounderSignature") @field:PropertyName("showFounderSignature") val showFounderSignature: Boolean = true,
   val contactInfo: String = "Available for platform governance & community support.",
   @ServerTimestamp val updatedAt: Timestamp? = null
 )

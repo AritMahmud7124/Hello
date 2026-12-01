@@ -133,12 +133,12 @@ object FirestoreMediaStore {
     val mediaId = extractMediaId(uriString)
     require(mediaId.isNotBlank()) { "Invalid cloud media URI: $uriString" }
 
-    findCachedFile(context, mediaId)?.let { return it }
+    withContext(Dispatchers.IO) { findCachedFile(context, mediaId) }?.let { return it }
 
     val mutex = fetchMutexes.getOrPut(mediaId) { Mutex() }
     return mutex.withLock {
-      findCachedFile(context, mediaId)?.let { return@withLock it }
       withContext(Dispatchers.IO) {
+        findCachedFile(context, mediaId)?.let { return@withContext it }
         try {
           val blobDoc = db.collection("media_blobs").document(mediaId).get().await()
           if (!blobDoc.exists()) {

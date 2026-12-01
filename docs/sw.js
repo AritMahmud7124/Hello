@@ -1,13 +1,17 @@
-const CACHE_NAME = 'hello-web-v12';
+const CACHE_NAME = 'hello-web-v28';
 const SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
-  './features.js',
-  './voiceGesture.js',
+  './styles.css?v=28',
+  './app.js?v=28',
+  './features.js?v=28',
+  './voiceGesture.js?v=28',
+  './callerVoice.js?v=28',
   './manifest.webmanifest',
   './hello-logo.png',
+  './founder-signature.png?v=20',
+  './auth-hero.jpg',
+  './secret-love-art.jpg',
   './icon-192.png',
   './icon-512.png'
 ];
@@ -16,6 +20,12 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -32,8 +42,10 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req, { cache: 'no-store' })
       .then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        if (res && res.ok) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
         return res;
       })
       .catch(() => caches.match(req))

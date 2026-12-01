@@ -2,30 +2,40 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -34,6 +44,8 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,16 +60,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.security.SecurityRiskLevel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.MutualMatchPhase
 import com.example.data.model.MutualSecretLoveEngine
@@ -135,6 +157,37 @@ fun OwnerProfileScreen(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (owner?.showFounderSignature != false) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Image(
+              painter = painterResource(id = R.drawable.founder_signature),
+              contentDescription = "Verified founder handwritten signature",
+              contentScale = ContentScale.Fit,
+              colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)),
+              modifier = Modifier
+                .height(54.dp)
+                .widthIn(max = 190.dp)
+                .testTag("owner_founder_signature")
+            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(12.dp)
+              )
+              Text(
+                text = "Founder Signature · Verified & Locked",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+          }
+        }
         val publicEmail = owner?.contactEmail?.trim().orEmpty()
         if (owner?.showContactEmail == true && publicEmail.isNotBlank()) {
           Surface(
@@ -199,8 +252,27 @@ fun OwnerDashboardScreen(
   }
 
   val context = LocalContext.current
-  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage(context) }
-  val report = remember(context, integrityReport) { integrityReport ?: DeviceIntegrityChecker.assess(context, vault.isStrictTamperModeEnabled) }
+  val vault = remember(context, vaultStorage) { vaultStorage ?: EncryptedVaultStorage.getInstance(context) }
+  val report by produceState(
+    initialValue = integrityReport ?: DeviceIntegrityReport(
+      isRooted = false,
+      isEmulator = false,
+      isDebuggerAttached = false,
+      isDebugBuild = com.example.BuildConfig.DEBUG,
+      strictEnforcement = false,
+      isBlocked = false,
+      findings = emptyList(),
+      riskLevel = SecurityRiskLevel.CLEAN
+    ),
+    context,
+    integrityReport,
+    vault
+  ) {
+    value = integrityReport ?: withContext(Dispatchers.IO) {
+      vault.warmUp()
+      DeviceIntegrityChecker.assess(context.applicationContext, vault.isStrictTamperModeEnabled)
+    }
+  }
   var hasFreshSession by remember(vault) { mutableStateOf(vault.hasFreshSession()) }
 
   val strings = LocalAppStrings.current
@@ -382,6 +454,37 @@ fun OwnerDashboardScreen(
         var email by remember(owner?.contactEmail) { mutableStateOf(owner?.contactEmail ?: "") }
         var info by remember(owner?.contactInfo) { mutableStateOf(owner?.contactInfo ?: "") }
         var showContactEmail by remember(owner?.showContactEmail) { mutableStateOf(owner?.showContactEmail == true) }
+        var showFounderSignature by remember(owner?.showFounderSignature) { mutableStateOf(owner?.showFounderSignature != false) }
+        var secretLoveCoverUrl by remember(owner?.secretLoveCoverUrl) { mutableStateOf(owner?.secretLoveCoverUrl ?: "") }
+        val isUploadingCover by spacesVm.isUploadingMedia.collectAsStateWithLifecycle()
+
+        fun applySecretLoveCover(nextUriOrUrl: String) {
+          val runUpdate = {
+            spacesVm.updateSecretLoveCover(context, nextUriOrUrl) { hasFreshSession = false }
+          }
+          if (hasFreshSession) {
+            runUpdate()
+          } else {
+            val act = context.findFragmentActivity()
+            if (act != null) {
+              socialVm.reauthenticateSession(act, vault, report) {
+                hasFreshSession = vault.hasFreshSession()
+                runUpdate()
+              }
+            } else {
+              runUpdate()
+            }
+          }
+        }
+
+        val secretCoverPicker = rememberLauncherForActivityResult(
+          ActivityResultContracts.PickVisualMedia()
+        ) { pickedUri ->
+          if (pickedUri != null) {
+            secretLoveCoverUrl = pickedUri.toString()
+            applySecretLoveCover(pickedUri.toString())
+          }
+        }
 
         fun applyHandleVisibility(next: Boolean) {
           showOwnerHandle = next
@@ -404,6 +507,24 @@ fun OwnerDashboardScreen(
         fun applyEmailVisibility(next: Boolean) {
           showContactEmail = next
           val runToggle = { spacesVm.toggleOwnerEmailVisibility(next) { hasFreshSession = false } }
+          if (hasFreshSession) {
+            runToggle()
+          } else {
+            val act = context.findFragmentActivity()
+            if (act != null) {
+              socialVm.reauthenticateSession(act, vault, report) {
+                hasFreshSession = vault.hasFreshSession()
+                runToggle()
+              }
+            } else {
+              runToggle()
+            }
+          }
+        }
+
+        fun applySignatureVisibility(next: Boolean) {
+          showFounderSignature = next
+          val runToggle = { spacesVm.toggleFounderSignatureVisibility(next) { hasFreshSession = false } }
           if (hasFreshSession) {
             runToggle()
           } else {
@@ -538,10 +659,186 @@ fun OwnerDashboardScreen(
                 }
               }
 
+              Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (showFounderSignature) Color(0xFF22C55E).copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(16.dp))
+                  .clickable { applySignatureVisibility(!showFounderSignature) }
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                  Row(
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                    Icon(
+                      imageVector = if (showFounderSignature) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                      contentDescription = null,
+                      tint = if (showFounderSignature) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Column {
+                      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Public Founder Signature", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                          text = if (showFounderSignature) "PUBLIC" else "HIDDEN",
+                          style = MaterialTheme.typography.labelSmall,
+                          fontWeight = FontWeight.Bold,
+                          color = if (showFounderSignature) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                      }
+                      Text(
+                        text = if (showFounderSignature) {
+                          "Shown on Owner Profile & App Info."
+                        } else {
+                          "Hidden — signature is removed everywhere without any trace or notice to users."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                      )
+                    }
+                  }
+                  Switch(
+                    checked = showFounderSignature,
+                    onCheckedChange = { applySignatureVisibility(it) },
+                    modifier = Modifier.testTag("owner_signature_visibility_switch")
+                  )
+                }
+              }
+
               OutlinedTextField(value = info, onValueChange = { info = it }, label = { Text("Contact Info") }, modifier = Modifier.fillMaxWidth())
+
+              Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth().testTag("owner_secret_love_cover_card")
+              ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text("Secret Love Cover Banner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                      Text(
+                        "Shown at the top of Secret Love for all Android & Web users.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                      )
+                    }
+                    if (isUploadingCover) {
+                      CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                  }
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(112.dp)
+                      .clip(RoundedCornerShape(14.dp))
+                  ) {
+                    if (secretLoveCoverUrl.isNotBlank()) {
+                      AsyncImage(
+                        model = secretLoveCoverUrl,
+                        contentDescription = "Secret Love custom cover preview",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        placeholder = painterResource(id = R.drawable.img_secret_love_art),
+                        error = painterResource(id = R.drawable.img_secret_love_art)
+                      )
+                    } else {
+                      Image(
+                        painter = painterResource(id = R.drawable.img_secret_love_art),
+                        contentDescription = "Default Secret Love cover preview",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                      )
+                    }
+                    Box(
+                      modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent)))
+                        .padding(12.dp),
+                      contentAlignment = Alignment.CenterStart
+                    ) {
+                      Text(
+                        text = if (secretLoveCoverUrl.isBlank()) "Default Secret Love Artwork" else "Live Custom Cover Preview",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                      )
+                    }
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                    Button(
+                      onClick = {
+                        secretCoverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                      },
+                      enabled = !isUploadingCover,
+                      modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("pick_secret_love_cover_button")
+                    ) {
+                      Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Change Cover")
+                    }
+                    OutlinedButton(
+                      onClick = {
+                        secretLoveCoverUrl = ""
+                        applySecretLoveCover("")
+                      },
+                      enabled = !isUploadingCover && (secretLoveCoverUrl.isNotBlank() || !owner?.secretLoveCoverUrl.isNullOrBlank()),
+                      modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("reset_secret_love_cover_button")
+                    ) {
+                      Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset Secret Love cover", modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Reset")
+                    }
+                  }
+                  OutlinedTextField(
+                    value = secretLoveCoverUrl,
+                    onValueChange = { secretLoveCoverUrl = it },
+                    label = { Text("Cover Image URL (optional)") },
+                    placeholder = { Text("https://... or firestore://media/...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                  )
+                  OutlinedButton(
+                    onClick = { applySecretLoveCover(secretLoveCoverUrl) },
+                    enabled = !isUploadingCover,
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("apply_secret_love_cover_url_button")
+                  ) {
+                    Text("Save Secret Love Cover")
+                  }
+                }
+              }
+
               Button(
                 onClick = {
-                  spacesVm.updateOwnerProfile(name, handle, owner?.ownerAvatar ?: "", about, email, info, showContactEmail, showOwnerHandle)
+                  spacesVm.updateOwnerProfile(
+                    name,
+                    handle,
+                    owner?.ownerAvatar ?: "",
+                    about,
+                    email,
+                    info,
+                    showContactEmail,
+                    showOwnerHandle,
+                    showFounderSignature,
+                    secretLoveCoverUrl
+                  )
                 },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("update_owner_profile_button")
               ) { Text("Update Owner Profile") }

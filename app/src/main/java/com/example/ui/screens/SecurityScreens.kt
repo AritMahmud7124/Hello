@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,6 +191,8 @@ fun BiometricVaultLockScreen(
 ) {
   LaunchedEffect(rateLimitState.isLockedOut) {
     if (!rateLimitState.isLockedOut && errorMessage == null) {
+      withFrameNanos { }
+      kotlinx.coroutines.delay(1300L)
       onTriggerBiometric()
     }
   }

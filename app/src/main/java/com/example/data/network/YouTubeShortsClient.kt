@@ -137,8 +137,9 @@ object YouTubeShortsClient {
       }
     }
 
-    if (collected.isEmpty() && lastError != null) {
-      YouTubeFetchResult.Error(lastError!!)
+    val errMsg = lastError
+    if (collected.isEmpty() && errMsg != null) {
+      YouTubeFetchResult.Error(errMsg)
     } else {
       YouTubeFetchResult.Success(collected)
     }

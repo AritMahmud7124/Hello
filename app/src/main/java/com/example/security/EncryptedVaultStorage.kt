@@ -12,6 +12,8 @@ import java.util.concurrent.ConcurrentHashMap
 class EncryptedVaultStorage(context: Context) {
   private val appContext = context.applicationContext
   private val memoryFallback = ConcurrentHashMap<String, String>()
+  @Volatile
+  private var initialized: Boolean = false
 
   private val initOutcome: Pair<SharedPreferences?, Boolean> by lazy {
     try {
@@ -27,7 +29,16 @@ class EncryptedVaultStorage(context: Context) {
     } catch (e: Exception) {
       Log.w(TAG, "Hardware Keystore vault unavailable in current runtime; using ephemeral memory vault: ${e.message}")
       null to false
+    } finally {
+      initialized = true
     }
+  }
+
+  val isInitialized: Boolean
+    get() = initialized
+
+  fun warmUp(): Boolean {
+    return initOutcome.second
   }
 
   private val prefs: SharedPreferences?
@@ -176,6 +187,17 @@ class EncryptedVaultStorage(context: Context) {
     private const val TAG = "EncryptedVaultStorage"
     const val VAULT_PREFS_NAME = "hello_secure_vault"
     const val DEFAULT_FRESH_SESSION_WINDOW_MS = 15L * 60L * 1000L
+
+    @Volatile
+    private var instance: EncryptedVaultStorage? = null
+
+    fun getInstance(context: Context): EncryptedVaultStorage {
+      val existing = instance
+      if (existing != null) return existing
+      return synchronized(this) {
+        instance ?: EncryptedVaultStorage(context.applicationContext).also { instance = it }
+      }
+    }
 
     private const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
     private const val KEY_STRICT_TAMPER_MODE = "strict_tamper_mode"
