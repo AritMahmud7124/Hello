@@ -46,19 +46,27 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "Detected Android versionName: $VER"
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Accept Android SDK licenses & verify platform
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           if [ -n "$SDK_DIR" ]; then
             mkdir -p "$SDK_DIR/licenses"
+            printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
+            printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
             SDKMGR=$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n1 || true)
             if [ -n "$SDKMGR" ] && [ -x "$SDKMGR" ]; then
-              yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+              yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
             fi
           fi
 
       - name: Build Android APK
-        run: gradle assembleDebug --no-daemon
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2
 
       - name: Rename APK artifact
         run: |
@@ -74,16 +82,16 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release with APK
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.app_ver.outputs.version }}
-          name: HELLO v${{ steps.app_ver.outputs.version }}
-          body: |
-            ## HELLO Android v${{ steps.app_ver.outputs.version }} & Official Web
-            - Download `hello-social-v${{ steps.app_ver.outputs.version }}.apk` below to install or update HELLO on Android.
-            - Official Website: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
-          files: hello-social-v${{ steps.app_ver.outputs.version }}.apk
-          overwrite_files: true
-          make_latest: true
-          draft: false
-          prerelease: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${{ steps.app_ver.outputs.version }}"
+          TAG="v${VER}"
+          APK="hello-social-v${VER}.apk"
+          NOTES=$(printf "## HELLO Android %s & Official Web\n- Download %s below to install or update HELLO on Android.\n- Official Website: https://%s.github.io/%s/\n" "$TAG" "$APK" "${{ github.repository_owner }}" "${{ github.event.repository.name }}")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --title "HELLO ${TAG}" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "$APK" --target "${{ github.sha }}" --title "HELLO ${TAG}" --notes "$NOTES" --latest
+          fi
